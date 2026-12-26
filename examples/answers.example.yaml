@@ -1,28 +1,30 @@
-# Fictional example. Copy to data/answers.yaml and replace EVERY value with your own truth.
-# A value left as FILL_ME is never guessed: the job is marked "manual" instead.
+# Copy to data/answers.yaml and replace FILL_ME with your own truth.
+# A value left as FILL_ME is never guessed: your resume is used where it states the fact,
+# otherwise the job is marked "manual". --live is refused until full_name, email and phone
+# are yours. No GitHub or portfolio? Leave that line as FILL_ME.
 
 personal:
-  full_name: "Asha Verma"
-  first_name: "Asha"
-  last_name: "Verma"
-  salutation: "Ms."
-  email: "asha@example.com"
-  phone: "+91-90000-00000"
-  country_code: "+91"
-  city: "Mysuru"
-  state: "Karnataka"
-  country: "India"
-  linkedin_url: "https://linkedin.com/in/asha-verma-example"
-  github_url: "https://github.com/asha-verma-example"
-  portfolio_url: "https://asha.example.com"
+  full_name: "FILL_ME"
+  first_name: "FILL_ME"
+  last_name: "FILL_ME"
+  salutation: "FILL_ME"  # Mr. / Ms. / Mx.
+  email: "FILL_ME"
+  phone: "FILL_ME"  # with country code, e.g. +91-XXXXXXXXXX
+  country_code: "FILL_ME"  # e.g. +91
+  city: "FILL_ME"
+  state: "FILL_ME"
+  country: "FILL_ME"
+  linkedin_url: "FILL_ME"
+  github_url: "FILL_ME"
+  portfolio_url: "FILL_ME"
 
 experience:
-  total_years: "0"
-  relevant_years: "0"
-  python_years: 1
-  sql_years: 1
-  ml_years: 1
-  is_fresher: "Yes"
+  total_years: "FILL_ME"  # whole years, e.g. 0
+  relevant_years: "FILL_ME"
+  python_years: "FILL_ME"
+  sql_years: "FILL_ME"
+  ml_years: "FILL_ME"
+  is_fresher: "FILL_ME"  # Yes / No
   # Naukri "IT skills": only the skills listed here are added or completed, with exactly these
   # whole years. last_used is optional; without it the site's "Last used" is not touched.
   # skill_years:
@@ -30,37 +32,37 @@ experience:
   #   "SQL": {years: 1, last_used: 2025}
 
 compensation:
-  current_ctc_lpa: "0"
-  expected_ctc_lpa: "FILL_ME"
-  current_ctc_inr: "0"
+  current_ctc_lpa: "FILL_ME"
+  expected_ctc_lpa: "FILL_ME"  # a number, or Negotiable
+  current_ctc_inr: "FILL_ME"
   expected_ctc_inr: "FILL_ME"
-  currency: "INR"
+  currency: "FILL_ME"  # e.g. INR
 
 availability:
-  notice_period: "30 days"
-  notice_period_days: "30"
-  serving_notice_period: "No"
-  available_immediately: "No"
+  notice_period: "FILL_ME"  # e.g. 30 days
+  notice_period_days: "FILL_ME"  # 0 if none
+  serving_notice_period: "FILL_ME"  # Yes / No
+  available_immediately: "FILL_ME"  # Yes / No
   earliest_start_date: "FILL_ME"
 
 logistics:
-  willing_to_relocate: "Yes"
-  preferred_locations: "Remote, Bengaluru, Hyderabad"
-  work_authorization_india: "Yes"
-  require_visa_sponsorship: "No"
-  comfortable_remote: "Yes"
-  comfortable_hybrid: "Yes"
-  comfortable_onsite: "Yes"
+  willing_to_relocate: "FILL_ME"  # Yes / No
+  preferred_locations: "FILL_ME"  # comma separated
+  work_authorization_india: "FILL_ME"  # Yes / No
+  require_visa_sponsorship: "FILL_ME"  # Yes / No
+  comfortable_remote: "FILL_ME"  # Yes / No
+  comfortable_hybrid: "FILL_ME"  # Yes / No
+  comfortable_onsite: "FILL_ME"  # Yes / No
   onsite_ok_cities: ""  # e.g. "Hyderabad": answers "yes" to on-site questions naming these cities
   # Wellfound asks these two about the US. Unset, they are left for you.
   # require_us_visa_sponsorship: "Yes"
   # work_authorization_us: "No"
 
 education:
-  highest_degree: "B.Sc. Computer Science"
-  branch_of_study: "Computer Science"
-  graduation_year: "2025"
-  certifications: "Example Generative AI Certificate"
+  highest_degree: "FILL_ME"
+  branch_of_study: "FILL_ME"
+  graduation_year: "FILL_ME"
+  certifications: "FILL_ME"
 
 # Optional Wellfound "culture" answers, written only where the site has none.
 # wellfound:
@@ -69,4 +71,4 @@ education:
 
 # Exact form questions mapped to your own answers.
 custom_questions:
-  "How did you hear about this role?": "Job board"
+  "How did you hear about this role?": "FILL_ME"

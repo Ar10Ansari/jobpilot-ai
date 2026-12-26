@@ -22,6 +22,7 @@ from jobpilot.gemini_client import GeminiClient
 from jobpilot.logger import get_logger
 from jobpilot.platforms.base import ApplyResult, TailoredContent, decline_cookie_banner
 from jobpilot.browse_bridge import action_may_have_landed
+from jobpilot.config import is_fill_me
 from jobpilot.safety import CaptchaOrBlockError, check_page_safety
 from jobpilot.workflow import page_says_job_closed, page_says_you_applied
 
@@ -429,7 +430,11 @@ def _build_agent_prompt(
         "portfolio_url": profile.get("portfolio_url") or "",
         "skills": (profile.get("skills") or [])[:20],
         "education": (profile.get("education") or [])[:3],
-        "answers": answers,
+        # Unfilled placeholders are not facts; the model must never see them as something to type.
+        "answers": {
+            sec: {k: v for k, v in vals.items() if not is_fill_me(v)} if isinstance(vals, dict) else vals
+            for sec, vals in (answers or {}).items()
+        },
         "cover_note": tailored.cover_note,
         "resume_file": str(resume_path),
     }

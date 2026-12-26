@@ -63,7 +63,7 @@ Copy-Item examples\answers.example.yaml data\answers.yaml
 
 1. Set `GEMINI_API_KEY` in `.env`.
 2. Put your resume at `data/resume.pdf`.
-3. Replace **every** fictional value in `data/answers.yaml` and `config.yaml` with your own.
+3. Replace the `FILL_ME` values in `data/answers.yaml`, and **every** fictional value in `config.yaml`, with your own. What you leave as `FILL_ME` is never guessed.
 4. Parse the resume: `python main.py setup`. This writes `data/profile.json` ([example](examples/profile.example.json)); check it for errors.
 5. Open the browser with `python main.py chrome`, then sign in to each site by hand (`python main.py login indeed` or `login internshala` opens those two). The tool does not ask for or store your passwords.
 6. Check everything: `python main.py doctor`.
@@ -86,7 +86,9 @@ A dry run still opens job sites, fills forms and calls Gemini, but stops before 
 python main.py run --live
 ```
 
-`run` and `autopilot` refuse `--live` until a dry run has completed. `apply-url` and `apply-manual` do not have that gate.
+Every `--live` command refuses to start if `data/answers.yaml` is missing, or if the name, email, phone or links in it or in `data/profile.json` are still the shipped example's (or `FILL_ME` for name, email and phone). `doctor` reports the same. This check does not cover `profiles` or `naukri-refresh`.
+
+`run` and `autopilot` also refuse `--live` until a dry run has completed. `apply-url` and `apply-manual` do not have that gate.
 
 ## Review lane
 

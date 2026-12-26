@@ -795,7 +795,8 @@ class FormAnswerer:
         proj_desc = str(proj0.get("description") or "").strip()
         proj_stack = ", ".join(str(t).strip() for t in (proj0.get("tech_stack") or [])[:6] if str(t).strip())
         proj_highlights = [str(h).strip() for h in (proj0.get("highlights") or []) if str(h).strip()]
-        github_url = str(personal_ans.get("github_url") or next((f"https://{x}" if not x.startswith("http") else x for x in links if "github.com" in x.lower()), "")).strip()
+        own_github = personal_ans.get("github_url")
+        github_url = str((None if is_fill_me(own_github) else own_github) or next((f"https://{x}" if not x.startswith("http") else x for x in links if "github.com" in x.lower()), "")).strip()
         live_proj_url = project_live_link(self.profile)
         if live_proj_url and not live_proj_url.startswith("http"):
             live_proj_url = f"https://{live_proj_url}"
@@ -847,7 +848,8 @@ class FormAnswerer:
         if any(k in ql for k in ("joining", "earliest", "commit", "full-time", "in-office", "months")) and (
             not is_fill_me(avail_ans.get("earliest_start_date")) or not is_fill_me(avail_ans.get("notice_period"))
         ):
-            start = str(avail_ans.get("earliest_start_date") or avail_ans.get("notice_period") or "Immediate").strip()
+            saved_start = (avail_ans.get("earliest_start_date"), avail_ans.get("notice_period"))
+            start = next(str(v).strip() for v in saved_start if not is_fill_me(v))
             reloc = log_ans.get("willing_to_relocate")
             suffix = "" if is_fill_me(reloc) else f" Willing to relocate: {str(reloc).strip()}."
             return f"Earliest start date: {start}.{suffix}"

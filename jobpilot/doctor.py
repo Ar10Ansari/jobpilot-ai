@@ -18,6 +18,7 @@ from jobpilot.config import (
     get_cdp_url,
     get_gemini_api_key,
     get_gemini_model,
+    identity_problems,
     list_fill_me_keys,
     load_answers,
     load_env,
@@ -94,7 +95,10 @@ def run_doctor(config: dict[str, Any], check_browser_logins: bool = True) -> dic
     # 5. answers.yaml FILL_ME keys
     answers = load_answers(answers_path, root)
     missing_answers = list_fill_me_keys(answers)
-    if not missing_answers:
+    if not answers_path.exists():
+        checks.append({"name": "data/answers.yaml", "status": "MISSING", "detail": f"Not found at {answers_path}"})
+        fixes.append("Copy examples/answers.example.yaml to data/answers.yaml and fill in your own values.")
+    elif not missing_answers:
         checks.append({"name": "data/answers.yaml", "status": "OK", "detail": "All fields filled"})
     else:
         checks.append({
@@ -103,6 +107,11 @@ def run_doctor(config: dict[str, Any], check_browser_logins: bool = True) -> dic
             "detail": f"{len(missing_answers)} FILL_ME placeholder(s): {', '.join(missing_answers)}",
         })
         fixes.append(f"Fill remaining FILL_ME values in data/answers.yaml ({', '.join(missing_answers)}) or answer them via the Dashboard.")
+
+    identity = identity_problems(config)
+    if identity:
+        checks.append({"name": "Identity values", "status": "MISSING", "detail": "; ".join(identity)})
+        fixes.append("Replace the example/FILL_ME name, email, phone and links with your own; --live is refused until then.")
 
     # 6. Chrome CDP & Site Logins
     cdp_ok = is_cdp_ready(cdp_url)
