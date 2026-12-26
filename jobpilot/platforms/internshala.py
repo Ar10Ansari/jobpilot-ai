@@ -14,7 +14,13 @@ from jobpilot.config import get_exclude_terms
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
-from jobpilot.matcher import find_excluded_title_term, get_exclude_title_terms, is_senior_title
+from jobpilot.matcher import (
+    DEFAULT_SENIOR_TITLE_KEYWORDS,
+    find_excluded_title_term,
+    get_exclude_title_terms,
+    is_senior_title,
+    keywords_not_asked_for,
+)
 from jobpilot.platforms.base import (
     ApplyResult,
     JobPosting,
@@ -23,6 +29,7 @@ from jobpilot.platforms.base import (
     evaluate_read,
 )
 from jobpilot.platforms.external_apply import apply_on_external_site
+from jobpilot.roles import non_ai_roles
 from jobpilot.safety import check_page_safety
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
@@ -32,17 +39,27 @@ logger = get_logger("platforms.internshala")
 
 
 def build_internshala_search_urls(roles: list[str], locations: list[str], page_num: int = 1) -> list[str]:
-    """Build Internshala fresher job and AI internship discovery URLs."""
+    """Build Internshala discovery URLs: the AI feeds for AI roles, a feed per role otherwise."""
     urls: list[str] = []
     suffix = f"/page-{page_num}/" if page_num > 1 else "/"
     has_remote = any("remote" in (l or "").lower() for l in locations)
-    base_feeds = [
-        f"https://internshala.com/jobs/artificial-intelligence-ai-jobs{suffix}",
-        f"https://internshala.com/internships/artificial-intelligence-ai-internship{suffix}",
-        f"https://internshala.com/jobs/python-django-jobs{suffix}",
-    ]
-    if has_remote:
-        base_feeds.append(f"https://internshala.com/jobs/work-from-home-artificial-intelligence-ai-jobs{suffix}")
+    others = non_ai_roles(roles)
+    base_feeds: list[str] = []
+    if not others or len(others) < len(roles):
+        base_feeds = [
+            f"https://internshala.com/jobs/artificial-intelligence-ai-jobs{suffix}",
+            f"https://internshala.com/internships/artificial-intelligence-ai-internship{suffix}",
+            f"https://internshala.com/jobs/python-django-jobs{suffix}",
+        ]
+        if has_remote:
+            base_feeds.append(f"https://internshala.com/jobs/work-from-home-artificial-intelligence-ai-jobs{suffix}")
+    for r in others[:3]:
+        slug = re.sub(r"[^a-z0-9]+", "-", r.lower()).strip("-")
+        if slug:
+            base_feeds.append(f"https://internshala.com/jobs/{slug}-jobs{suffix}")
+            base_feeds.append(f"https://internshala.com/internships/{slug}-internship{suffix}")
+            if has_remote:
+                base_feeds.append(f"https://internshala.com/jobs/work-from-home-{slug}-jobs{suffix}")
     for r in roles[:3]:
         slug = re.sub(r"[^a-z0-9]+", "-", r.lower()).strip("-")
         if slug:
@@ -299,6 +316,7 @@ class InternshalaAdapter(PlatformAdapter):
         config: dict[str, Any],
     ) -> Iterator[JobPosting]:
         exclude_title_terms = get_exclude_title_terms(config)
+        senior_keywords = keywords_not_asked_for(DEFAULT_SENIOR_TITLE_KEYWORDS, config)
         target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 2)))
         known_hashes = set(config.get("_known_url_hashes") or ())
@@ -331,7 +349,7 @@ class InternshalaAdapter(PlatformAdapter):
                     if full_url in seen_urls or compute_url_hash(full_url) in known_hashes:
                         continue
                     title = (el.inner_text(timeout=600) or "").strip().splitlines()[0].strip() if el.inner_text(timeout=600) else ""
-                    if not title or find_excluded_title_term(title, exclude_title_terms) or is_senior_title(title):
+                    if not title or find_excluded_title_term(title, exclude_title_terms) or is_senior_title(title, senior_keywords):
                         continue
                     seen_urls.add(full_url)
                     candidates.append((full_url, title))

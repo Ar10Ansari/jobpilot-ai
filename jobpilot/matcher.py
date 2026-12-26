@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field
 from jobpilot.gemini_client import GeminiAPIError, GeminiClient
 from jobpilot.logger import get_logger
 from jobpilot.outcomes import applied_with_outcomes, outcome_cfg, score_adjustment
+from jobpilot.roles import AI_TITLE_HINT_RE as _AI_TITLE_HINT_RE
+from jobpilot.roles import configured_roles, non_ai_roles, title_matches_role
 from jobpilot.tracker import JobTracker
 
 logger = get_logger("matcher")
@@ -103,15 +105,6 @@ DEFAULT_NON_AI_TITLE_TERMS = (
     "business development",
 )
 
-_AI_TITLE_HINT_RE = re.compile(
-    r"(?<![a-z0-9])("
-    r"ai|a\.i\.|artificial\s+intelligence|genai|generative\s+ai|"
-    r"llms?|large\s+language\s+models?|rag|langchain|langgraph|"
-    r"prompt\s+engineer\w*|agentic|ai\s+agents?|nlp|natural\s+language\s+processing|mlops"
-    r")(?![a-z0-9])",
-    re.I,
-)
-
 _AI_DESC_RELEVANCE_RE = re.compile(
     r"(?<![a-z0-9])("
     r"generative\s+ai|genai|llms?|large\s+language\s+models?|"
@@ -153,13 +146,27 @@ _SYSTEM_INSTRUCTION = (
     "Extract the minimum years of experience required by the posting as a number (0 if fresher/entry-level or not stated)."
 )
 
+_ROLE_SYSTEM_INSTRUCTION = (
+    "You are an objective recruiter evaluating a candidate for the roles they are looking for. "
+    "Score fit strictly against the provided candidate profile JSON. Never assume the candidate has skills or experience not listed. "
+    "Extract the minimum years of experience required by the posting as a number (0 if fresher/entry-level or not stated)."
+)
+
+
+def keywords_not_asked_for(keywords: list[str], config: dict[str, Any] | None) -> list[str]:
+    """Drop title keywords that are part of a non-AI role in search.roles: you asked for that role."""
+    asked = non_ai_roles(configured_roles(config))
+    return [k for k in keywords if not any(is_senior_title(role, [k], executive=False) for role in asked)]
+
 
 def get_exclude_title_terms(config: dict[str, Any] | None = None) -> list[str]:
     """Return search.exclude_title_terms from config.yaml or safe defaults."""
     search_cfg = (config or {}).get("search") or {}
     if "exclude_title_terms" in search_cfg:
-        return [str(t).strip().lower() for t in (search_cfg.get("exclude_title_terms") or []) if str(t).strip()]
-    return list(DEFAULT_EXCLUDE_TITLE_TERMS)
+        terms = [str(t).strip().lower() for t in (search_cfg.get("exclude_title_terms") or []) if str(t).strip()]
+    else:
+        terms = list(DEFAULT_EXCLUDE_TITLE_TERMS)
+    return keywords_not_asked_for(terms, config)
 
 
 def find_excluded_title_term(title: str, exclude_title_terms: list[str] | None = None) -> str | None:
@@ -175,12 +182,14 @@ def find_excluded_title_term(title: str, exclude_title_terms: list[str] | None =
     return None
 
 
-def is_senior_title(title: str, senior_keywords: list[str] | None = None) -> bool:
+def is_senior_title(title: str, senior_keywords: list[str] | None = None, executive: bool = True) -> bool:
     """Return True if a job title indicates a senior/leadership role."""
     text = (title or "").lower()
     if not text:
         return False
-    keywords = [*(senior_keywords or DEFAULT_SENIOR_TITLE_KEYWORDS), *EXECUTIVE_TITLE_KEYWORDS]
+    keywords = list(DEFAULT_SENIOR_TITLE_KEYWORDS if senior_keywords is None else senior_keywords)
+    if executive:
+        keywords += EXECUTIVE_TITLE_KEYWORDS
     for kw in keywords:
         k = kw.strip().lower()
         if not k:
@@ -365,6 +374,50 @@ def is_ai_relevant_job(title: str, description: str) -> tuple[bool, str]:
     return False, "Role description has no substantive AI/GenAI/LLM engineering focus"
 
 
+def is_relevant_job(title: str, description: str, roles: list[str] | None = None) -> tuple[bool, str]:
+    """The relevance gate for search.roles.
+
+    A list of AI roles (or no list) keeps the AI gate. Other roles match on the posting's
+    title; in a mixed list, a posting that passes the AI gate is kept as well.
+    """
+    others = non_ai_roles(roles)
+    if not others:
+        return is_ai_relevant_job(title, description)
+    if title_matches_role(title, others):
+        return True, ""
+    if len(others) < len(roles or []) and is_ai_relevant_job(title, description)[0]:
+        return True, ""
+    return False, "Title does not match any of your search.roles"
+
+
+def uses_ai_wording(roles: list[str] | None, title: str = "", description: str = "") -> bool:
+    """Whether text about this job (or, with no title, about you) may use AI wording."""
+    others = non_ai_roles(roles)
+    if not others:
+        return True
+    if not title or len(others) == len(roles or []) or title_matches_role(title, others):
+        return False
+    return is_ai_relevant_job(title, description)[0]
+
+
+def _role_heuristic_evaluation(title: str, description: str, profile: dict[str, Any], roles: list[str]) -> MatchEvaluation:
+    """The keyword fallback for non-AI roles: the title against search.roles, your skills against the text."""
+    text = f"{title}\n{description}".lower()
+    skills = [str(s).strip() for s in (profile.get("skills") or []) if str(s).strip()]
+    matched = [s for s in skills if re.search(rf"(?<![a-z0-9]){re.escape(s.split('(')[0].strip().lower())}(?![a-z0-9])", text)]
+    on_role = title_matches_role(title, roles)
+    years = re.search(r"\b(\d+)\s*\+?\s*(?:to\s*\d+\s*|-\s*\d+\s*)?(?:years?|yrs?)\s*(?:of\s+)?(?:experience|exp)?", text)
+    return MatchEvaluation(
+        score=min(92, 72 + len(matched) * 4) if on_role else 50,
+        years_required=float(years.group(1)) if years else 0.0,
+        reason=f"Heuristic match on your search.roles ({', '.join(matched[:6]) or 'title only'})"
+        if on_role
+        else "Heuristic: title does not match your search.roles",
+        matched_skills=matched[:10],
+        missing_skills=[],
+    )
+
+
 def _heuristic_match_evaluation(title: str, description: str, profile: dict[str, Any]) -> MatchEvaluation:
     """Deterministic profile-grounded scoring fallback when Gemini quota is exhausted."""
     text = f"{title}\n{description}".replace("–", "-").replace("—", "-").lower()
@@ -455,7 +508,10 @@ def evaluate_job(
     review_max = max(max_years, float(matching_cfg.get("review_max_years_experience", max_years)))
     min_score = int(matching_cfg.get("min_match_score", 65))
     cooldown_days = int(matching_cfg.get("company_cooldown_days", 30))
-    senior_keywords = matching_cfg.get("senior_title_keywords") or DEFAULT_SENIOR_TITLE_KEYWORDS
+    senior_keywords = keywords_not_asked_for(
+        matching_cfg.get("senior_title_keywords") or DEFAULT_SENIOR_TITLE_KEYWORDS, config
+    )
+    roles = configured_roles(config)
     spam_keywords = matching_cfg.get("staffing_spam_keywords") or DEFAULT_STAFFING_SPAM_KEYWORDS
     exclude_title_terms = get_exclude_title_terms(config)
 
@@ -480,7 +536,8 @@ def evaluate_job(
 
     excluded_term = find_excluded_title_term(title, exclude_title_terms)
     if excluded_term:
-        reason = f"Title outside target AI/GenAI roles (matched '{excluded_term}')"
+        kind = "target AI/GenAI roles" if not non_ai_roles(roles) else "your search.roles"
+        reason = f"Title outside {kind} (matched '{excluded_term}')"
         logger.info("Skipped job '%s' (%s): %s", title, company, reason)
         return MatchDecision(
             score=0,
@@ -493,8 +550,8 @@ def evaluate_job(
             missing_skills=[],
         )
 
-    ai_ok, ai_skip_reason = is_ai_relevant_job(title, description)
-    if not ai_ok:
+    relevant, ai_skip_reason = is_relevant_job(title, description, roles)
+    if not relevant:
         logger.info("Skipped job '%s' (%s): %s", title, company, ai_skip_reason)
         return MatchDecision(
             score=0,
@@ -607,6 +664,8 @@ def evaluate_job(
     if not matching_cfg.get("allow_ngo_internships", False):
         ngo, ngo_reason = is_mass_intake_ngo_internship(company, description)
         if ngo:
+            if not uses_ai_wording(roles):
+                ngo_reason = ngo_reason.replace(", not an AI engineering role", "")
             logger.info("Skipped job '%s' (%s): %s", title, company.replace("\n", " "), ngo_reason)
             return MatchDecision(
                 score=0,
@@ -619,9 +678,16 @@ def evaluate_job(
                 missing_skills=[],
             )
 
-    prompt = (
+    ai_wording = uses_ai_wording(roles, title, description)
+    focus = (
         "Score how well this candidate fits this AI/Generative AI role on a 0-100 scale based on "
         "LLMs, RAG, LangChain, prompt engineering, Python, and full-stack development with AI features, "
+        if ai_wording
+        else f"The candidate is looking for these roles: {', '.join(roles)}. Score how well this candidate fits "
+        "this role on a 0-100 scale based on the skills and experience the posting asks for, "
+    )
+    prompt = (
+        f"{focus}"
         "and extract `years_required` (minimum years of professional experience required; 0 for fresher/entry-level/unspecified).\n\n"
         f"CANDIDATE PROFILE:\n{json.dumps(profile, ensure_ascii=False)}\n\n"
         f"JOB TITLE: {title}\n"
@@ -634,12 +700,16 @@ def evaluate_job(
         evaluation = client.generate_json(
             prompt=prompt,
             schema=MatchEvaluation,
-            system_instruction=_SYSTEM_INSTRUCTION,
+            system_instruction=_SYSTEM_INSTRUCTION if ai_wording else _ROLE_SYSTEM_INSTRUCTION,
             temperature=0.0,
         )
     except GeminiAPIError as exc:
         logger.warning("Gemini scoring unavailable (%s); using grounded heuristic scorer.", exc)
-        evaluation = _heuristic_match_evaluation(title, description, profile)
+        evaluation = (
+            _heuristic_match_evaluation(title, description, profile)
+            if ai_wording
+            else _role_heuristic_evaluation(title, description, profile, roles)
+        )
     score = max(0, min(100, int(evaluation.score)))
     # The title/URL minimum is a stated fact; never let the scorer's guess go below it.
     years_req = max(0.0, float(evaluation.years_required), float(explicit_years or 0.0))

@@ -14,7 +14,13 @@ from jobpilot.config import get_exclude_terms
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
-from jobpilot.matcher import find_excluded_title_term, get_exclude_title_terms, is_senior_title
+from jobpilot.matcher import (
+    DEFAULT_SENIOR_TITLE_KEYWORDS,
+    find_excluded_title_term,
+    get_exclude_title_terms,
+    is_senior_title,
+    keywords_not_asked_for,
+)
 from jobpilot.platforms.base import (
     ApplyResult,
     JobPosting,
@@ -320,6 +326,7 @@ class IndeedAdapter(PlatformAdapter):
         config: dict[str, Any],
     ) -> Iterator[JobPosting]:
         exclude_title_terms = get_exclude_title_terms(config)
+        senior_keywords = keywords_not_asked_for(DEFAULT_SENIOR_TITLE_KEYWORDS, config)
         target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 2)))
         known_hashes = set(config.get("_known_url_hashes") or ())
@@ -359,7 +366,7 @@ class IndeedAdapter(PlatformAdapter):
                         if not title or job_url in seen_urls or compute_url_hash(job_url) in known_hashes:
                             continue
                         excl = find_excluded_title_term(title, exclude_title_terms)
-                        if excl or is_senior_title(title):
+                        if excl or is_senior_title(title, senior_keywords):
                             continue
                         seen_urls.add(job_url)
                         candidates.append((job_url, title))

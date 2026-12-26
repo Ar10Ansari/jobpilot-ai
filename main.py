@@ -9,6 +9,7 @@ from pathlib import Path
 
 from jobpilot.browser import launch_chrome_session, login_platform
 from jobpilot.config import DEFAULT_PROJECT_ROOT, get_exclude_terms, get_gemini_model, live_blockers, load_answers, load_config, resolve_path
+from jobpilot.roles import configured_roles
 from jobpilot.dashboard import run_dashboard
 from jobpilot.doctor import print_doctor_report, run_doctor
 from jobpilot.emailer import authenticate_gmail_oauth
@@ -299,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), root))
         profile = load_profile(resolve_path(cand_cfg.get("profile_path", "data/profile.json"), root))
         answers = load_answers(resolve_path(cand_cfg.get("answers_path", "data/answers.yaml"), root), root)
-        fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config))
+        fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config), roles=configured_roles(config))
         count = requeue_resolved_manual_jobs(tracker, fa, platform=args.platform)
         print(f"Re-queued {count} resolved manual job(s).")
         return 0

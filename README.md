@@ -4,6 +4,14 @@ A local, command-line job-search and application engine in Python. It searches L
 
 The defaults target entry-level AI and Generative AI roles in India; edit `config.yaml` for anything else.
 
+`search.roles` decides what counts as a relevant job and how text about you is worded:
+
+- **AI roles only** (the default): a posting must be substantively AI/GenAI/LLM work, and cover notes, headlines and profile copy are worded for AI roles.
+- **Other roles** (for example `Backend Developer` or `Data Analyst`): a posting's title must contain every word of one of your roles ("engineer" and "developer" count as the same word). Cover notes, emails, profile copy, the tailored CV's skill headings and the search feeds carry no AI wording of their own; skills from your resume are still listed.
+- **A mix**: AI postings and title matches are both kept; AI wording is used only for the AI postings, and profile copy names your configured roles.
+
+A word that is part of one of your non-AI roles is ignored in `search.exclude_title_terms` and `matching.senior_title_keywords`, so asking for `Data Analyst` or `Product Manager` is not cancelled by the shipped lists.
+
 ## Responsible use
 
 **Read this before running anything.**

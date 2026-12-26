@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 from jobpilot.config import DEFAULT_PROJECT_ROOT, get_exclude_terms, load_answers, resolve_path
+from jobpilot.roles import configured_roles
 from jobpilot.forms import FormAnswerer, normalize_question_key
 from jobpilot.logger import get_logger
 from jobpilot.resume_parser import load_profile
@@ -115,7 +116,7 @@ def run_interactive_training(config: dict[str, Any]) -> dict[str, Any]:
     tracker = JobTracker(db_path=db_path)
     profile = load_profile(profile_path)
     answers = load_answers(answers_path, root)
-    fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config))
+    fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config), roles=configured_roles(config))
 
     pending = collect_pending_questions(tracker, limit=500)
     learned = 0

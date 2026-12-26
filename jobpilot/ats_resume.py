@@ -13,6 +13,7 @@ from jobpilot.config import get_exclude_terms
 from jobpilot.facts import project_live_link
 from jobpilot.gemini_client import find_excluded_terms
 from jobpilot.logger import get_logger
+from jobpilot.matcher import uses_ai_wording
 from jobpilot.tailor import TailoredContent
 
 logger = get_logger("ats_resume")
@@ -113,6 +114,7 @@ def render_jake_onepage_tex(
     job: dict[str, Any],
     tailored: TailoredContent | None = None,
     max_project_bullets: int = _MAX_PROJECT_BULLETS,
+    roles: list[str] | None = None,
 ) -> str:
     """Render a 1-page ATS-friendly jake-onepage LaTeX CV strictly from profile.json."""
     name = _tex_escape(str(profile.get("name") or "Candidate"))
@@ -148,12 +150,26 @@ def render_jake_onepage_tex(
     be_kws = {"node", "fastapi", "pgvector", "nestjs", "rest", "prisma", "postgres", "supabase", "sql", "jwt", "oauth", "argon2"}
     fe_kws = {"react", "typescript", "javascript", "vite", "tailwind"}
 
+    if not uses_ai_wording(roles, str(job.get("title") or ""), str(job.get("description") or "")):
+        ai_kws = set()  # no AI heading: those skills are listed with the rest
     ai_skills = _prioritize_skills([s for s in all_skills if any(k in s.lower() for k in ai_kws)], job_text)
     be_skills = _prioritize_skills([s for s in all_skills if any(k in s.lower() for k in be_kws)], job_text)
     fe_skills = _prioritize_skills([s for s in all_skills if any(k in s.lower() for k in fe_kws)], job_text)
     other_skills = _prioritize_skills(
         [s for s in all_skills if s not in ai_skills and s not in be_skills and s not in fe_skills],
         job_text,
+    )
+
+    skill_rows = [
+        ("Generative AI \\& NLP", ai_skills),
+        ("Backend \\& Databases", be_skills),
+        ("Frontend \\& Languages", fe_skills),
+        ("Cloud \\& Tooling" if ai_skills else "Tools \\& Other", other_skills),
+    ]
+    skills_tex = " \\\\\n     ".join(
+        rf"\textbf{{{label}}}{{: {_tex_escape(', '.join(items))}}}"
+        for label, items in skill_rows
+        if items or ai_skills
     )
 
     exp_blocks: list[str] = []
@@ -279,10 +295,7 @@ def render_jake_onepage_tex(
 \section{{Technical Skills}}
  \begin{{itemize}}[leftmargin=0.15in, label={{}}]
     \small{{\item{{
-     \textbf{{Generative AI \& NLP}}{{: {_tex_escape(", ".join(ai_skills))}}} \\
-     \textbf{{Backend \& Databases}}{{: {_tex_escape(", ".join(be_skills))}}} \\
-     \textbf{{Frontend \& Languages}}{{: {_tex_escape(", ".join(fe_skills))}}} \\
-     \textbf{{Cloud \& Tooling}}{{: {_tex_escape(", ".join(other_skills))}}}
+     {skills_tex}
     }}}}
  \end{{itemize}}
 
@@ -337,6 +350,7 @@ def build_ats_resume(
     out_dir: Path,
     fallback_resume_path: Path,
     exclude_terms: list[str] | None = None,
+    roles: list[str] | None = None,
 ) -> Path:
     """Compile and verify a tailored 1-page ATS CV PDF; return fallback_resume_path on any issue."""
     lualatex = find_lualatex()
@@ -354,7 +368,7 @@ def build_ats_resume(
     reason = ""
     # Fill the page, then drop project bullets from the end until the CV is one page again.
     for bullets in range(_MAX_PROJECT_BULLETS, _MIN_PROJECT_BULLETS - 1, -1):
-        tex_src = render_jake_onepage_tex(profile, job, tailored, max_project_bullets=bullets)
+        tex_src = render_jake_onepage_tex(profile, job, tailored, max_project_bullets=bullets, roles=roles)
         bad_terms = find_excluded_terms(tex_src, terms)
         if bad_terms:
             logger.warning("Tailored CV matched excluded terms %s; falling back to base resume", bad_terms)

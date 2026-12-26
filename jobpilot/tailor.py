@@ -20,6 +20,7 @@ from jobpilot.facts import (
 )
 from jobpilot.gemini_client import GeminiAPIError, GeminiClient, call_json_checked, find_excluded_terms
 from jobpilot.logger import get_logger
+from jobpilot.matcher import uses_ai_wording
 
 logger = get_logger("tailor")
 
@@ -87,10 +88,12 @@ def _fallback_tailored(
     job: dict[str, Any],
     profile: dict[str, Any],
     terms: list[str],
+    roles: list[str] | None = None,
 ) -> TailoredContent:
     """Build deterministic grounded application copy strictly from profile facts."""
     name = (profile.get("name") or "Candidate").strip()
-    title = (job.get("title") or "AI / Generative AI Engineer").strip()
+    ai_wording = uses_ai_wording(roles, str(job.get("title") or ""), str(job.get("description") or ""))
+    title = (job.get("title") or ("AI / Generative AI Engineer" if ai_wording else "open")).strip()
     company = (job.get("company") or "your team").strip()
     projects = profile.get("projects") or []
     proj_name = project_short_name(profile)  # "Name: what it is" -> "Name"
@@ -104,14 +107,15 @@ def _fallback_tailored(
     year = graduation_year(profile)
     cert = certification_label(profile)
     stack = [str(x) for x in ((projects[0].get("tech_stack") or []) if proj_name else [])][:4]
-    ai_skills = claimed(profile, ["RAG", "LangChain", "LangGraph", "prompt engineering"])
+    ai_skills = claimed(profile, ["RAG", "LangChain", "LangGraph", "prompt engineering"]) if ai_wording else []
     degree_tag = ""
     if degree and year:
         field = degree_field(degree)
         short = "".join(w[0] for w in field.split()) if len(field.split()) > 1 else field
         degree_tag = f" ({degree.split(' in ')[0]} {short} '{year[-2:]})"
 
-    summary_line = f"AI Engineer{degree_tag} targeting {title} at {company}" + (f", skilled in {skill_line}." if skill_line else ".")
+    lead = f"AI Engineer{degree_tag} targeting" if ai_wording else f"Applicant{degree_tag} for"
+    summary_line = f"{lead} {title} at {company}" + (f", skilled in {skill_line}." if skill_line else ".")
     if proj_name:
         summary_line += f" Built {proj_name}" + (f" with {join_words(stack)}." if stack else ".")
     proj_hl = []
@@ -129,8 +133,10 @@ def _fallback_tailored(
         cover += f" I built and launched {proj_name}" + (f" with {join_words(stack)}." if stack else ".")
     if ai_skills:
         cover += f" I also have hands-on work with {join_words(ai_skills)}, and I am eager to contribute to your AI engineering initiatives."
-    else:
+    elif ai_wording:
         cover += " I am eager to contribute to your AI engineering initiatives."
+    else:
+        cover += " I am eager to contribute to your team."
     links = [str(x).strip() for x in (profile.get("links") or []) if str(x).strip()]
     portfolio_url = (
         profile.get("portfolio_url")
@@ -146,8 +152,8 @@ def _fallback_tailored(
     elif skill_line:
         intro += f" I have hands-on skills in {skill_line}."
     work = f"I recently built and launched {proj_name}" + (f" ({', '.join(stack)})" if stack else "") + ". " if proj_name else ""
-    also = claimed(profile, ["RAG", "LangChain", "LangGraph"])
-    if claimed(profile, ["LLM APIs"]):
+    also = claimed(profile, ["RAG", "LangChain", "LangGraph"]) if ai_wording else []
+    if ai_wording and claimed(profile, ["LLM APIs"]):
         also.append("LLM API integrations")
     if also:
         work += f"I also work actively with {join_words(also)}. "
@@ -206,6 +212,7 @@ def tailor_for_job(
     profile: dict[str, Any],
     gemini: GeminiClient | None = None,
     exclude_terms: list[str] | None = None,
+    roles: list[str] | None = None,
 ) -> TailoredContent:
     """Generate a tailored cover note and recruiter email strictly from profile facts and exclude_terms."""
     client = gemini or GeminiClient()
@@ -243,11 +250,11 @@ def tailor_for_job(
         )
     except GeminiAPIError as exc:
         logger.warning("Gemini tailoring unavailable (%s); using grounded deterministic template.", exc)
-        return _fallback_tailored(job, profile, terms)
+        return _fallback_tailored(job, profile, terms, roles)
     claims = unsupported_claims(f"{result.cover_note}\n{result.email_body}", profile)
     if claims:
         logger.warning("Tailored copy made claims the resume does not (%s); using the fact-only template.", ", ".join(claims))
-        return _fallback_tailored(job, profile, terms)
+        return _fallback_tailored(job, profile, terms, roles)
     logger.debug("Tailored copy for '%s' at '%s'", job.get("title", ""), job.get("company", ""))
     return result
 
@@ -256,19 +263,25 @@ def _fallback_followup(
     email_record: dict[str, Any],
     profile: dict[str, Any],
     terms: list[str],
+    roles: list[str] | None = None,
 ) -> FollowupDraft:
     """Deterministic grounded 7-day follow-up draft when Gemini is temporarily unavailable."""
     name = (profile.get("name") or "Candidate").strip()
     title = (email_record.get("job_title") or "the open role").strip()
     company = (email_record.get("company") or "your team").strip()
     orig_subj = (email_record.get("subject") or f"Application for {title} - {name}").strip()
+    if uses_ai_wording(roles, str(email_record.get("job_title") or "")):
+        background = join_words([*claimed(profile, ["RAG", "LangChain", "LangGraph", "Python"]), "full-stack AI engineering"])
+    else:
+        background = join_words([str(s) for s in (profile.get("skills") or [])][:3])
     draft = FollowupDraft(
         subject=f"Re: {orig_subj}",
         body=(
             f"Dear Hiring Team at {company},\n\n"
             f"I hope you are doing well. I am following up on my recent application for the {title} role. "
-            f"I remain very interested in contributing to {company} with my background in "
-            f"{join_words([*claimed(profile, ['RAG', 'LangChain', 'LangGraph', 'Python']), 'full-stack AI engineering'])}.\n\n"
+            f"I remain very interested in contributing to {company}"
+            + (f" with my background in {background}" if background else "")
+            + ".\n\n"
             f"Best regards,\n{name}"
         ),
     )
@@ -282,6 +295,7 @@ def draft_followup_email(
     profile: dict[str, Any],
     gemini: GeminiClient | None = None,
     exclude_terms: list[str] | None = None,
+    roles: list[str] | None = None,
 ) -> FollowupDraft:
     """Draft a polite 7-day follow-up email queued for user approval (never auto-sent)."""
     client = gemini or GeminiClient()
@@ -308,4 +322,4 @@ def draft_followup_email(
         )
     except GeminiAPIError as exc:
         logger.warning("Gemini follow-up unavailable (%s); using grounded deterministic template.", exc)
-        return _fallback_followup(email_record, profile, terms)
+        return _fallback_followup(email_record, profile, terms, roles)

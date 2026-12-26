@@ -13,7 +13,13 @@ from jobpilot.config import get_exclude_terms, is_fill_me
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
-from jobpilot.matcher import find_excluded_title_term, get_exclude_title_terms, is_senior_title
+from jobpilot.matcher import (
+    DEFAULT_SENIOR_TITLE_KEYWORDS,
+    find_excluded_title_term,
+    get_exclude_title_terms,
+    is_senior_title,
+    keywords_not_asked_for,
+)
 from jobpilot.platforms.base import (
     ApplyResult,
     JobPosting,
@@ -22,6 +28,7 @@ from jobpilot.platforms.base import (
     ordered_resume_skills,
     skills_match,
 )
+from jobpilot.roles import non_ai_roles
 from jobpilot.safety import check_page_safety
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
@@ -83,7 +90,7 @@ def _wellfound_role_slug(role: str) -> str:
         return "frontend-engineer"
     if "software" in rl:
         return "software-engineer"
-    if any(k in rl for k in ("ai", "genai", "generative", "llm", "prompt")):
+    if re.search(r"(?<![a-z])(ai|aiml|genai|generative|llms?|prompt)(?![a-z])", rl):
         return "ai-engineer"
     return re.sub(r"[^a-z0-9]+", "-", rl).strip("-") or "ai-engineer"
 
@@ -113,6 +120,9 @@ def _build_wellfound_discovery_urls(roles: list[str], locations: list[str]) -> l
             _add(build_wellfound_search_url(role, loc), loc)
 
     # Supplement with Full-Stack / Software & AI-filtered general feeds if target_candidates is not yet met.
+    others = non_ai_roles(roles)
+    if others and len(others) == len(roles):
+        return urls  # those feeds are for AI and full-stack work, which was not asked for
     has_india = any("india" in (l or "").lower() for l in locations)
     has_remote = any("remote" in (l or "").lower() for l in locations)
     if has_india:
@@ -165,6 +175,7 @@ class WellfoundAdapter(PlatformAdapter):
         config: dict[str, Any],
     ) -> Iterator[JobPosting]:
         exclude_title_terms = get_exclude_title_terms(config)
+        senior_keywords = keywords_not_asked_for(DEFAULT_SENIOR_TITLE_KEYWORDS, config)
         target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 1)))
         known_hashes = set(config.get("_known_url_hashes") or ())
@@ -211,7 +222,7 @@ class WellfoundAdapter(PlatformAdapter):
                     if excl:
                         logger.info("Wellfound discovery skipped (role_not_target, matched %r): %s", excl, title)
                         continue
-                    if is_senior_title(title):
+                    if is_senior_title(title, senior_keywords):
                         continue
                     if _is_general_wellfound_feed(search_url) and not _matches_ai_or_fullstack_hint(title):
                         continue

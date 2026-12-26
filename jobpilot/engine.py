@@ -31,6 +31,7 @@ from jobpilot.platforms import ADAPTERS
 from jobpilot.platforms.base import ApplyResult
 from jobpilot.profile_optimizer import maybe_run_periodic_profile_sync, maybe_run_weekly_naukri_refresh
 from jobpilot.resume_parser import load_profile, needs_profile_refresh, parse_resume
+from jobpilot.roles import configured_roles
 from jobpilot.safety import CaptchaOrBlockError, is_within_active_hours, random_delay
 from jobpilot.self_trainer import ask_user_if_interactive
 from jobpilot.tailor import tailor_for_job
@@ -332,7 +333,7 @@ def _apply_queued_job(
             return False
 
     try:
-        tailored = tailor_for_job(job, profile, gemini=client, exclude_terms=exclude_terms)
+        tailored = tailor_for_job(job, profile, gemini=client, exclude_terms=exclude_terms, roles=configured_roles(config))
     except ExcludedTermError as exc:
         logger.error("Discarded tailored output for job #%d (%s): %s", job["id"], job["title"], exc)
         tracker.update_status(
@@ -360,6 +361,7 @@ def _apply_queued_job(
             out_dir=root / "data" / "resumes",
             fallback_resume_path=resume_path,
             exclude_terms=exclude_terms,
+            roles=configured_roles(config),
         )
 
     # Lanes. On a live run with the review lane on, a job that has not been approved may
@@ -682,7 +684,9 @@ def run_pipeline(
 
     exclude_terms = get_exclude_terms(config)
     answers = load_answers(answers_path, root)
-    form_answerer = FormAnswerer(answers=answers, profile=profile, gemini=client, exclude_terms=exclude_terms)
+    form_answerer = FormAnswerer(
+        answers=answers, profile=profile, gemini=client, exclude_terms=exclude_terms, roles=configured_roles(config)
+    )
 
     max_jobs_per_query = int(search_cfg.get("max_jobs_per_query", 10))
     cdp_url = get_cdp_url(config)
@@ -1371,7 +1375,7 @@ def run_manual_queue(
             )
             act_live = live and not review_on
             try:
-                tailored = tailor_for_job(job, profile, gemini=client, exclude_terms=exclude_terms)
+                tailored = tailor_for_job(job, profile, gemini=client, exclude_terms=exclude_terms, roles=configured_roles(config))
             except ExcludedTermError as exc:
                 tracker.update_status(job_id=job["id"], status="manual", notes=f"Excluded term: {exc}")
                 stats["manual"] += 1
@@ -1384,6 +1388,7 @@ def run_manual_queue(
                 out_dir=root / "data" / "resumes",
                 fallback_resume_path=resume_path,
                 exclude_terms=exclude_terms,
+                roles=configured_roles(config),
             )
             try:
                 result, discovered_email = ai_agent.apply_on_page(
@@ -1524,7 +1529,9 @@ def run_single_job(
     profile = load_profile(resolve_path(cand_cfg.get("profile_path", "data/profile.json"), root))
     answers_path = resolve_path(cand_cfg.get("answers_path", "data/answers.yaml"), root)
     answers = load_answers(answers_path, root)
-    form_answerer = FormAnswerer(answers=answers, profile=profile, gemini=client, exclude_terms=exclude_terms)
+    form_answerer = FormAnswerer(
+        answers=answers, profile=profile, gemini=client, exclude_terms=exclude_terms, roles=configured_roles(config)
+    )
 
     plat = _platform_for_url(url)
     mode = "live" if live else "dry_run"
@@ -1562,10 +1569,10 @@ def run_single_job(
             job["description"] = description
 
         try:
-            tailored = tailor_for_job(job, profile, gemini=client, exclude_terms=exclude_terms)
+            tailored = tailor_for_job(job, profile, gemini=client, exclude_terms=exclude_terms, roles=configured_roles(config))
         except Exception as exc:
             logger.warning("Tailoring failed (%s); using grounded fallback copy", exc)
-            tailored = _fallback_tailored(job, profile, exclude_terms)
+            tailored = _fallback_tailored(job, profile, exclude_terms, configured_roles(config))
         tracker.update_tailored(
             job_id=job_id,
             cover_note=tailored.cover_note,

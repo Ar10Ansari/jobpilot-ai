@@ -15,12 +15,14 @@ from jobpilot.browser import ChromeCDPSession, PLATFORM_DOMAINS, STARTUP_TABS
 from jobpilot.config import DEFAULT_PROJECT_ROOT, get_cdp_url, get_exclude_terms, load_answers, resolve_path
 from jobpilot.gemini_client import GeminiAPIError, GeminiClient, call_json_checked, find_excluded_terms
 from jobpilot.logger import get_logger
+from jobpilot.matcher import uses_ai_wording
 from jobpilot.platforms.indeed import INDEED_PROFILE_FIELDS, IndeedAdapter
 from jobpilot.platforms.internshala import INTERNSHALA_PROFILE_FIELDS, InternshalaAdapter
 from jobpilot.platforms.linkedin import LinkedInAdapter
 from jobpilot.platforms.naukri import NaukriAdapter
 from jobpilot.platforms.wellfound import WellfoundAdapter
 from jobpilot.resume_parser import load_profile
+from jobpilot.roles import configured_roles
 from jobpilot.safety import CaptchaOrBlockError
 
 logger = get_logger("profile_optimizer")
@@ -56,12 +58,21 @@ _SYSTEM_INSTRUCTION = (
 )
 
 
+def _system_instruction(roles: list[str] | None) -> str:
+    if uses_ai_wording(roles):
+        return _SYSTEM_INSTRUCTION
+    return _SYSTEM_INSTRUCTION.replace(
+        "AI Engineer, Generative AI Engineer, GenAI/LLM Application Developer (India and remote)", ", ".join(roles or [])
+    )
+
+
 def _fallback_profile_audit(
     profile: dict[str, Any],
     current_linkedin: dict[str, Any],
     current_naukri: dict[str, Any],
     current_wellfound: dict[str, Any] | None,
     terms: list[str],
+    roles: list[str] | None = None,
 ) -> ProfileAuditReport:
     """Deterministic profile audit and copy fallback when Gemini is temporarily unavailable."""
     skills = [str(s).strip() for s in (profile.get("skills") or []) if str(s).strip()]
@@ -96,6 +107,22 @@ def _fallback_profile_audit(
         wellfound_target_roles=["AI Engineer", "Generative AI Engineer", "GenAI/LLM Application Developer"],
     )
 
+    if not uses_ai_wording(roles):
+        # Only your roles and your resume's own facts.
+        asked = list(roles or [])
+        wanted = ", ".join(asked)
+        own = str(profile.get("summary") or "").strip()
+        built = f"Built {projects[0]}." if projects else ""
+        headline = " | ".join(filter(None, [*asked[:3], ", ".join(top15[:4])]))
+        copy_obj = copy_obj.model_copy(update={
+            "linkedin_headline": headline[:220],
+            "linkedin_about": "\n\n".join(filter(None, [own, built, f"Seeking {wanted} roles."])),
+            "naukri_headline": headline[:240],
+            "naukri_summary": own[:850],
+            "wellfound_bio": f"Looking for {wanted} roles."[:155],
+            "wellfound_target_roles": asked,
+        })
+
     li_unsup = [f"Excluded term visible: {t}" for t in find_excluded_terms(current_linkedin, terms)]
     nk_unsup = [f"Excluded term visible: {t}" for t in find_excluded_terms(current_naukri, terms)]
     wf_hits = find_excluded_terms(current_wellfound or {}, terms)
@@ -122,22 +149,32 @@ def audit_and_generate_profile_copy(
     gemini: GeminiClient | None = None,
     exclude_terms: list[str] | None = None,
     current_wellfound: dict[str, Any] | None = None,
+    roles: list[str] | None = None,
 ) -> ProfileAuditReport:
     """Compare current LinkedIn & Naukri profiles against resume & target roles, and save report + copy."""
     client = gemini or GeminiClient()
     terms = get_exclude_terms() if exclude_terms is None else exclude_terms
     excl_line = f"- NEVER mention any excluded term ({', '.join(terms)}) anywhere in `recommended_copy`.\n" if terms else ""
 
+    if uses_ai_wording(roles):
+        target = "AI Engineer, Generative AI Engineer, GenAI/LLM Application Developer (India and remote)"
+        keyword_roles = "AI Engineer / Generative AI Engineer / GenAI & LLM Application Developer"
+        lead_roles = "AI Engineer, Generative AI Engineer, GenAI/LLM Application Developer"
+        target_roles = ["AI Engineer", "Generative AI Engineer", "GenAI/LLM Application Developer"]
+    else:
+        target_roles = list(roles or [])
+        target = keyword_roles = lead_roles = ", ".join(target_roles)
+
     prompt = (
         "Compare the candidate's CURRENT LinkedIn, Naukri, and Wellfound profiles against their REAL RESUME PROFILE "
-        "and target roles: AI Engineer, Generative AI Engineer, GenAI/LLM Application Developer (India and remote).\n\n"
+        f"and target roles: {target}.\n\n"
         "AUDIT RULES:\n"
         "1. In `weak_or_missing_linkedin` and `weak_or_missing_naukri`, list weak or missing parts across headline, About/summary, skills, keywords, projects, certifications.\n"
         "2. In `linkedin_unsupported_by_resume` and `naukri_unsupported_by_resume`, list ANY employer, title, experience, skill, or claim visible on the live profile that is NOT supported by REAL RESUME PROFILE (including any excluded terms).\n"
-        "3. In `missing_keywords`, list recruiter search keywords for AI Engineer / Generative AI Engineer / GenAI & LLM Application Developer roles that are missing from the resume (these are ONLY suggestions for the candidate to review; DO NOT add them into `recommended_copy`).\n\n"
+        f"3. In `missing_keywords`, list recruiter search keywords for {keyword_roles} roles that are missing from the resume (these are ONLY suggestions for the candidate to review; DO NOT add them into `recommended_copy`).\n\n"
         "PROFILE COPY RULES (strictly from REAL RESUME PROFILE only):\n"
         f"{excl_line}"
-        "- `linkedin_headline`: under 220 characters, leading with target role keywords (AI Engineer, Generative AI Engineer, GenAI/LLM Application Developer) followed by real skills/projects from the resume.\n"
+        f"- `linkedin_headline`: under 220 characters, leading with target role keywords ({lead_roles}) followed by real skills/projects from the resume.\n"
         "- `linkedin_about`: 3 short paragraphs separated by blank lines (`\\n\\n`): (1) who I am, (2) what I have built, (3) what I am looking for.\n"
         "- `linkedin_top_skills`: top 15 real skills from the resume in priority order.\n"
         "- `linkedin_featured_projects`: up to 3 real projects from the resume (if fewer than 3 exist in the resume, list ONLY the real project(s) present and do NOT invent extra ones).\n"
@@ -145,7 +182,7 @@ def audit_and_generate_profile_copy(
         "- `naukri_summary`: <= 850 characters (3 concise paragraphs or clean complete sentences, no mid-word cutoff).\n"
         "- `naukri_skills`: up to 20 real skills from the resume.\n"
         "- `wellfound_bio`: crisp bio <= 155 characters grounded in the resume (Wellfound caps bio at 160 chars).\n"
-        "- `wellfound_target_roles`: ['AI Engineer', 'Generative AI Engineer', 'GenAI/LLM Application Developer'].\n\n"
+        f"- `wellfound_target_roles`: {target_roles}.\n\n"
         f"REAL RESUME PROFILE:\n{json.dumps(profile, ensure_ascii=False)}\n\n"
         f"CURRENT LINKEDIN:\n{json.dumps(current_linkedin, ensure_ascii=False)}\n\n"
         f"CURRENT NAUKRI:\n{json.dumps(current_naukri, ensure_ascii=False)}\n\n"
@@ -157,13 +194,13 @@ def audit_and_generate_profile_copy(
             client,
             prompt=prompt,
             schema=ProfileAuditReport,
-            system_instruction=_SYSTEM_INSTRUCTION,
+            system_instruction=_system_instruction(roles),
             temperature=0.1,
             exclude_terms=terms,
         )
     except GeminiAPIError as exc:
         logger.warning("Gemini profile audit unavailable (%s); using grounded deterministic audit fallback.", exc)
-        report = _fallback_profile_audit(profile, current_linkedin, current_naukri, current_wellfound, terms)
+        report = _fallback_profile_audit(profile, current_linkedin, current_naukri, current_wellfound, terms, roles)
     copy_data = report.recommended_copy
     copy_data.linkedin_headline = copy_data.linkedin_headline[:220]
     copy_data.naukri_headline = copy_data.naukri_headline[:250]
@@ -209,7 +246,7 @@ def audit_and_generate_profile_copy(
         copy_data.wellfound_bio,
         "",
         "### Target Roles",
-        ", ".join(copy_data.wellfound_target_roles or ["AI Engineer", "Generative AI Engineer", "GenAI/LLM Application Developer"]),
+        ", ".join(copy_data.wellfound_target_roles or target_roles),
         "",
         "## Keyword Gap Suggestions (Missing from Resume — Suggestions Only, NOT Added to Profiles)",
         *[f"- {kw}" for kw in (report.missing_keywords or ["None"])],
@@ -447,6 +484,7 @@ def optimize_and_fill_profiles(
         gemini=gemini,
         exclude_terms=exclude_terms,
         current_wellfound=current_wellfound,
+        roles=configured_roles(config),
     )
     print_before_after_diff(report, current_linkedin, current_naukri, exclude_terms)
     print_profile_sections(current_indeed, current_internshala, exclude_terms)

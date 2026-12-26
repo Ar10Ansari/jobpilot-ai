@@ -18,6 +18,7 @@ from jobpilot.gemini_client import (
     find_excluded_terms,
 )
 from jobpilot.logger import get_logger
+from jobpilot.matcher import uses_ai_wording
 
 logger = get_logger("forms")
 
@@ -272,7 +273,9 @@ class FormAnswerer:
         profile: dict[str, Any] | None = None,
         gemini: GeminiClient | None = None,
         exclude_terms: list[str] | None = None,
+        roles: list[str] | None = None,
     ) -> None:
+        self.roles = roles  # search.roles, for the wording of composed answers
         self.answers = answers or {}
         self.profile = profile or {}
         self.gemini = gemini
@@ -835,7 +838,8 @@ class FormAnswerer:
             if proj_name:
                 parts.append(f"Building and iterating on {proj_name}" + (f" ({proj_stack})" if proj_stack else ""))
             if certs:
-                parts.append(f"deepening applied Generative AI skills via {certs[0]}")
+                topic = "applied Generative AI skills" if uses_ai_wording(self.roles, title) else "my skills"
+                parts.append(f"deepening {topic} via {certs[0]}")
             ai_stack = [s for s in skills if any(t in s.lower() for t in ("rag", "langchain", "langgraph", "llm", "prompt", "python"))]
             if ai_stack:
                 parts.append(f"focusing on {', '.join(ai_stack[:5])}")

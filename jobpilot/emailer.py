@@ -16,6 +16,7 @@ from jobpilot.config import DEFAULT_PROJECT_ROOT, get_cdp_url, get_exclude_terms
 from jobpilot.gemini_client import ExcludedTermError, GeminiClient
 from jobpilot.logger import get_logger
 from jobpilot.safety import check_page_safety
+from jobpilot.roles import configured_roles
 from jobpilot.tailor import draft_followup_email
 from jobpilot.tracker import JobTracker
 
@@ -332,7 +333,9 @@ def process_due_followups(
     created = 0
     for rec in due:
         try:
-            draft = draft_followup_email(rec, profile, gemini=gemini, exclude_terms=exclude_terms)
+            draft = draft_followup_email(
+                rec, profile, gemini=gemini, exclude_terms=exclude_terms, roles=configured_roles(config)
+            )
         except ExcludedTermError as exc:
             logger.error("Discarded follow-up draft for email #%d (%s): %s", rec["id"], rec["recruiter_email"], exc)
             continue
