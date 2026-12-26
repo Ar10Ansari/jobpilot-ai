@@ -1,0 +1,45 @@
+# Personal data: resume, profile, answers, tracker, tokens, kits, logs
+data/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*credentials*.json
+*token*.json
+
+# Documents, databases, logs
+*.pdf
+*.db*
+*.sqlite*
+*.log
+logs/
+
+# Browser profiles
+browser_profile/
+chrome_profile/
+*_profile/
+
+# LaTeX build files
+*.aux
+*.out
+*.tex
+build/
+
+# Python and tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Screenshots
+*.png
+*.jpg
+*.jpeg

@@ -1,0 +1,158 @@
+# JobPilot v2 Configuration
+# Replace the placeholder values with your own. Never commit personal data.
+
+# Names that must never appear in generated text (e.g. an employer you do not want mentioned).
+exclude_terms:
+  - "Initech"
+  - "Initech Services"
+
+candidate:
+  name: "Asha Verma"
+  location: "Mysuru, India"
+  resume_path: "data/resume.pdf"
+  profile_path: "data/profile.json"
+  profile_copy_path: "data/profile_copy.md"
+  answers_path: "data/answers.yaml"
+
+browser:
+  # cdp    = a separate Chrome started with --remote-debugging-port (python main.py chrome).
+  # browse = the opencode browser (your own Chrome through its extension, no debug port);
+  #          needs that tool's `browse` executable installed separately.
+  driver: "cdp"
+  cdp_url: "http://localhost:9222"
+  cdp_port: 9222
+  chrome_profile_dir: "data/chrome_profile"
+  chrome_path: ""
+
+search:
+  roles:
+    - "AI Engineer"
+    - "Generative AI Engineer"
+    - "GenAI Engineer"
+    - "GenAI Developer"
+    - "LLM Engineer"
+    - "LLM Application Developer"
+    - "Prompt Engineer"
+    - "AI Application Developer"
+    - "AI Developer"
+  exclude_title_terms:
+    - "data analyst"
+    - "business analyst"
+    - "data scientist"
+    - "bi developer"
+    - "power bi"
+    - "data engineer"
+    - "machine learning engineer"
+    - "computer vision"
+    - "sales"
+    - "recruiter"
+  locations:
+    - "India"
+    - "Remote"
+  max_jobs_per_query: 10
+  max_pages_per_query: 4
+  target_candidates_per_platform: 40
+  apply_immediately: true   # apply to each job as soon as it qualifies (false: collect first, best first)
+
+matching:
+  max_years_experience: 1
+  review_max_years_experience: 2   # jobs asking 1-2 yrs are filled, then wait for your approval
+  min_match_score: 65
+  tailor_resume_min_score: 65
+  company_cooldown_days: 30
+  outcome_learning:            # record with: python main.py outcome <id> reply|interview|offer|rejected
+    enabled: true
+    no_response_days: 21       # an applied job with no recorded outcome counts as "no response" after this
+    min_samples: 5             # results a platform or title family needs before it can move a score
+    max_per_bucket: 3          # most one platform or title family can move a score
+    max_adjustment: 5          # most a job's score can move in total, up or down
+  senior_title_keywords:
+    - "senior"
+    - "sr."
+    - "sr "
+    - "lead"
+    - "staff"
+    - "principal"
+    - "architect"
+    - "manager"
+    - "director"
+    - "head of"
+    - "vp "
+    - "vice president"
+    - "iii"
+    - "iv"
+    - "level 3"
+    - "level 4"
+  staffing_spam_keywords:
+    - "bench sales"
+    - "corp to corp"
+    - "c2c"
+    - "w2 only"
+    - "unpaid training"
+    - "training cum placement"
+    - "pay after placement"
+    - "registration fee"
+    - "security deposit"
+    - "us it recruiter"
+    - "opt/cpt"
+
+platforms:
+  linkedin:
+    enabled: true
+    daily_cap: 15
+    experience_levels: "1,2"   # f_E=1,2 (Internship, Entry level)
+    easy_apply_only: false     # allow both Easy Apply and company-site Apply
+  naukri:
+    enabled: true
+    daily_cap: 15
+    experience: 0
+    weekly_refresh_days: 7
+  wellfound:
+    enabled: true
+    daily_cap: 15
+  indeed:
+    enabled: true
+    daily_cap: 15
+    # Job types `python main.py profiles` ticks on the Indeed profile, only while that section is empty.
+    profile_job_types: ["Full-time", "Permanent", "Fresher", "Internship"]
+  internshala:
+    enabled: true
+    daily_cap: 15
+
+email:
+  daily_cap: 15
+  recruiter_cooldown_days: 30
+  followup_after_days: 7
+  gmail_credentials_path: "data/gmail_credentials.json"
+  gmail_token_path: "data/gmail_token.json"
+
+safety:
+  min_delay_seconds: 25
+  max_delay_seconds: 75
+  active_hours:
+    start: "09:00"
+    end: "22:00"
+    timezone: "Asia/Kolkata"
+
+daemon:
+  interval_hours: 4
+
+ai_browser_agent:
+  enabled: true
+  max_steps: 15
+  profile_sync_days: 7
+
+workflow:
+  preflight: true             # check the job page (closed / already applied / apply type) before tailoring
+  review_lane: true           # live runs park forms with AI-written answers for approval (python main.py review)
+  max_attempts: 3             # stop auto-retrying a job after this many tries
+  retry_manual_per_run: 25    # manual jobs re-queued per platform at the start of a run
+  kits_dir: "data/manual_kits"
+
+storage:
+  db_path: "data/jobpilot.db"
+  log_path: "data/run.log"
+  daily_summary_path: "data/daily_summary.md"
+  naukri_refresh_state_path: "data/naukri_refresh_state.json"
+  profile_sync_state_path: "data/profile_sync_state.json"
+  internshala_skill_state_path: "data/internshala_skill_state.json"   # skills Internshala's list did not offer, and when

@@ -1,0 +1,58 @@
+# Fictional example. Copy to data/answers.yaml and replace EVERY value with your own truth.
+# A value left as FILL_ME is never guessed: the job is marked "manual" instead.
+
+personal:
+  full_name: "Asha Verma"
+  first_name: "Asha"
+  last_name: "Verma"
+  salutation: "Ms."
+  email: "asha@example.com"
+  phone: "+91-90000-00000"
+  country_code: "+91"
+  city: "Mysuru"
+  state: "Karnataka"
+  country: "India"
+  linkedin_url: "https://linkedin.com/in/asha-verma-example"
+  github_url: "https://github.com/asha-verma-example"
+  portfolio_url: "https://asha.example.com"
+
+experience:
+  total_years: "0"
+  relevant_years: "0"
+  python_years: 1
+  sql_years: 1
+  ml_years: 1
+  is_fresher: "Yes"
+
+compensation:
+  current_ctc_lpa: "0"
+  expected_ctc_lpa: "FILL_ME"
+  current_ctc_inr: "0"
+  expected_ctc_inr: "FILL_ME"
+  currency: "INR"
+
+availability:
+  notice_period: "30 days"
+  notice_period_days: "30"
+  serving_notice_period: "No"
+  available_immediately: "No"
+  earliest_start_date: "FILL_ME"
+
+logistics:
+  willing_to_relocate: "Yes"
+  preferred_locations: "Remote, Bengaluru, Hyderabad"
+  work_authorization_india: "Yes"
+  require_visa_sponsorship: "No"
+  comfortable_remote: "Yes"
+  comfortable_hybrid: "Yes"
+  comfortable_onsite: "Yes"
+
+education:
+  highest_degree: "B.Sc. Computer Science"
+  branch_of_study: "Computer Science"
+  graduation_year: "2025"
+  certifications: "Example Generative AI Certificate"
+
+# Exact form questions mapped to your own answers.
+custom_questions:
+  "How did you hear about this role?": "Job board"

@@ -1,0 +1,43 @@
+{
+  "name": "Asha Verma",
+  "location": "Mysuru, India",
+  "email": "asha@example.com",
+  "phone": "+91-90000-00000",
+  "links": [
+    "linkedin.com/in/asha-verma-example",
+    "github.com/asha-verma-example",
+    "asha.example.com"
+  ],
+  "summary": "Computer science graduate building small LLM applications with Python. Interested in retrieval-augmented generation.",
+  "skills": ["Python", "LangChain", "RAG", "Prompt Engineering", "SQL", "PostgreSQL", "React", "REST APIs"],
+  "projects": [
+    {
+      "name": "TaskNest",
+      "description": "A fictional study-planner web app with a question-answering assistant.",
+      "tech_stack": ["Python", "LangChain", "PostgreSQL", "React"],
+      "highlights": [
+        "Built a retrieval pipeline that answers questions from uploaded notes.",
+        "Wrote REST APIs backed by PostgreSQL."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "degree": "B.Sc. Computer Science",
+      "institution": "Example Institute of Technology",
+      "year": "2025",
+      "details": ""
+    }
+  ],
+  "experience": [
+    {
+      "role": "Software Intern",
+      "company": "Sample Labs",
+      "duration": "Jan 2025 - Jun 2025",
+      "highlights": ["Added automated tests to an internal Python service."]
+    }
+  ],
+  "certifications": ["Example Generative AI Certificate"],
+  "target_roles": ["AI Engineer", "Generative AI Engineer"],
+  "keywords": ["Python", "LangChain", "RAG", "LLM", "Prompt Engineering"]
+}
