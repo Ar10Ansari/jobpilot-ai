@@ -20,6 +20,15 @@ The defaults target entry-level AI and Generative AI roles in India; edit `confi
 
 Also, `autopilot --live` (and `daemon --live`, which runs it) refreshes Naukri and updates site profiles **without asking**, about weekly. This happens before the first-dry-run check. `run --live` skips both.
 
+What `profiles` writes about your wishes comes only from your own settings, and only where the site has nothing yet:
+
+- Wellfound primary and open-to roles: `search.roles`.
+- Wellfound US visa sponsorship and authorisation: `logistics.require_us_visa_sponsorship` and `logistics.work_authorization_us`.
+- Wellfound career goal and markets: `wellfound.career_goal` and `wellfound.markets`.
+- Naukri IT skills: only skills listed with their years in `experience.skill_years`.
+
+Anything unset is left for you, including Wellfound's job-interest and other culture questions, which are never ticked. The unattended weekly sync does not touch Wellfound roles, preferences or culture.
+
 A live run can also email a recruiter, with your resume, when an address is printed in the posting.
 
 On external and unfamiliar sites, a cookie banner is closed only with its reject or necessary-only button (never "Accept"), also in a dry run. If an Apply button only opens a sign-in window, the job is left as manual for you to sign in once. An "Apply on company website" button is followed as a hand-off, not treated as the final submit.

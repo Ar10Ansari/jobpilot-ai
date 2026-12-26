@@ -23,6 +23,11 @@ experience:
   sql_years: 1
   ml_years: 1
   is_fresher: "Yes"
+  # Naukri "IT skills": only the skills listed here are added or completed, with exactly these
+  # whole years. last_used is optional; without it the site's "Last used" is not touched.
+  # skill_years:
+  #   "Python": 1
+  #   "SQL": {years: 1, last_used: 2025}
 
 compensation:
   current_ctc_lpa: "0"
@@ -47,12 +52,20 @@ logistics:
   comfortable_hybrid: "Yes"
   comfortable_onsite: "Yes"
   onsite_ok_cities: ""  # e.g. "Hyderabad": answers "yes" to on-site questions naming these cities
+  # Wellfound asks these two about the US. Unset, they are left for you.
+  # require_us_visa_sponsorship: "Yes"
+  # work_authorization_us: "No"
 
 education:
   highest_degree: "B.Sc. Computer Science"
   branch_of_study: "Computer Science"
   graduation_year: "2025"
   certifications: "Example Generative AI Certificate"
+
+# Optional Wellfound "culture" answers, written only where the site has none.
+# wellfound:
+#   career_goal: "Backend role where I can learn from a small team"
+#   markets: ["Developer Tools"]
 
 # Exact form questions mapped to your own answers.
 custom_questions:

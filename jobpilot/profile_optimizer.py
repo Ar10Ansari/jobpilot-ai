@@ -512,10 +512,15 @@ def optimize_and_fill_profiles(
         (config.get("storage") or {}).get("internshala_skill_state_path", "data/internshala_skill_state.json"), root
     )
 
+    # What you want from a job is never changed while you are not there to see it.
+    attended_only = {"wellfound": {"roles", "preferences", "culture"}} if unattended else {}
+
     with ChromeCDPSession(cdp_url=cdp_url) as session:
         for plat in target_platforms:
             fields_to_apply: list[str] = []
             for fld in platform_field_prompts.get(plat, []):
+                if fld in attended_only.get(plat, ()):
+                    continue
                 if auto_confirm:
                     fields_to_apply.append(fld)
                 else:
@@ -550,6 +555,7 @@ def optimize_and_fill_profiles(
                         resume_path=resume_path,
                         exclude_terms=exclude_terms,
                         answers=answers,
+                        config=config,
                     )
                 elif plat == "indeed":
                     ok, msg = in_adapter.fill_profile(

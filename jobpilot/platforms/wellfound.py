@@ -9,7 +9,7 @@ from typing import Any, Iterator
 from urllib.parse import quote_plus
 
 from jobpilot.facts import claimed, degree_field, education_span, school_key
-from jobpilot.config import get_exclude_terms
+from jobpilot.config import get_exclude_terms, is_fill_me
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
@@ -637,6 +637,22 @@ class WellfoundAdapter(PlatformAdapter):
             pass
         return False
 
+    def _react_is_empty(self, page: Any, input_sel: str) -> bool:
+        """True only when the dropdown is there and shows no selection (unreadable counts as filled)."""
+        try:
+            inp = page.locator(input_sel).first
+            if inp.count() == 0:
+                return False
+            return inp.evaluate(
+                """el => {
+                    const box = el.closest('[class*="control"]');
+                    return !!box && !box.querySelector(
+                        '[class*="singleValue"], [class*="single-value"], [class*="multiValue"], [class*="multi-value"]');
+                }"""
+            ) is True
+        except Exception:
+            return False
+
     def _save_textarea_form(self, page: Any, textarea_selector: str) -> bool:
         """Click the Save button Wellfound shows in a textarea's form once its text changes.
 
@@ -878,8 +894,13 @@ class WellfoundAdapter(PlatformAdapter):
         resume_path: Path | None = None,
         exclude_terms: list[str] | None = None,
         answers: dict[str, Any] | None = None,
+        config: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
-        """Auto-update all Wellfound profile sections and tabs strictly from profile/resume."""
+        """Update Wellfound sections from your profile, answers.yaml and search.roles.
+
+        Roles, preferences and culture answers are written only where the site has none yet,
+        and only from what you configured.
+        """
         default_fields = [
             "bio",
             "roles",
@@ -897,17 +918,16 @@ class WellfoundAdapter(PlatformAdapter):
         prof = profile or {}
 
         bio = str(profile_copy.get("wellfound_bio") or "")[:160]
-        target_roles = [
-            str(r).strip()
-            for r in (profile_copy.get("wellfound_target_roles") or [])
-            if str(r).strip()
-        ]
+        target_roles = [str(r).strip() for r in (((config or {}).get("search") or {}).get("roles") or []) if str(r).strip()]
+        own = (answers or {}).get("wellfound") or {}
+        career_goal = "" if is_fill_me(own.get("career_goal")) else str(own["career_goal"]).strip()[:150]
+        markets = [str(m).strip() for m in (own.get("markets") or []) if not is_fill_me(m)]
         desired_skills = ordered_resume_skills(prof, list(profile_copy.get("naukri_skills") or []))
         if not desired_skills:
             desired_skills = [str(s).strip() for s in (profile_copy.get("naukri_skills") or []) if str(s).strip()]
 
         hits = find_excluded_terms(
-            {"bio": bio, "roles": target_roles, "skills": desired_skills, "profile": prof},
+            {"bio": bio, "roles": target_roles, "skills": desired_skills, "profile": prof, "own": [career_goal, *markets]},
             terms,
         )
         if hits:
@@ -943,12 +963,19 @@ class WellfoundAdapter(PlatformAdapter):
                     except Exception as exc:
                         failed_parts.append(f"bio ({exc})")
 
-                if "roles" in target_fields:
+                if "roles" in target_fields and target_roles:
                     try:
-                        self._select_react_option(page, "#react-select-form-input--primaryRole-input", "Machine Learning Engineer")
-                        for open_role in target_roles or ["Machine Learning Engineer", "Full-Stack Engineer", "Backend Engineer", "Software Engineer"]:
-                            self._select_react_option(page, "#react-select-form-input--roleIds-input", open_role)
-                        updated_parts.append("roles")
+                        wrote = False
+                        primary = "#react-select-form-input--primaryRole-input"
+                        if self._react_is_empty(page, primary):
+                            # The site's list is closed: take your first search role that it offers.
+                            wrote = any(self._select_react_option(page, primary, r) for r in target_roles)
+                        open_to = "#react-select-form-input--roleIds-input"
+                        if self._react_is_empty(page, open_to):
+                            for open_role in target_roles:
+                                wrote = self._select_react_option(page, open_to, open_role) or wrote
+                        if wrote:
+                            updated_parts.append("roles")
                     except Exception as exc:
                         failed_parts.append(f"roles ({exc})")
 
@@ -1109,10 +1136,16 @@ class WellfoundAdapter(PlatformAdapter):
                                     if not self._add_downshift_chip(page, 'input[placeholder="College / University"]', inst):
                                         if school_inp.count() > 0:
                                             school_inp.fill(inst)
-                                    deg_term = "High School Diploma" if ("xii" in deg.lower() or "school" in inst.lower()) else "Bachelor of Science (BS)"
-                                    self._select_react_option(page, "#react-select-form-input--degreeType-input", deg_term)
-                                    if maj.count() > 0:
-                                        maj.fill("Science Stream" if "science stream" in deg.lower() else degree_field(deg))
+                                    # Only a degree type your entry names; anything else is left for you.
+                                    deg_term = ""
+                                    if "bachelor of science" in deg.lower():
+                                        deg_term = "Bachelor of Science (BS)"
+                                    elif re.search(r"\b(?:xii|12th|high school|senior secondary)\b", deg, re.I):
+                                        deg_term = "High School Diploma"
+                                    if deg_term:
+                                        self._select_react_option(page, "#react-select-form-input--degreeType-input", deg_term)
+                                    if maj.count() > 0 and degree_field(deg):
+                                        maj.fill(degree_field(deg))
                                     grad = page.locator('input[placeholder="Graduation"]').first
                                     if grad.count() > 0 and end_yr:
                                         grad.fill(end_yr)
@@ -1157,11 +1190,22 @@ class WellfoundAdapter(PlatformAdapter):
                 check_page_safety(page, self.platform)
                 self._ensure_logged_in(page)
 
-                # These two ask about the US. Only a saved non-US home country answers them.
-                home = str(((answers or {}).get("personal") or {}).get("country") or "").strip().lower()
-                if home and home not in ("fill_me", "us", "usa", "united states", "united states of america"):
-                    for cid in ("form-input--requireSponsorship--true", "form-input--usAuthorized--false"):
-                        self._check_control(page, cid)
+                wrote = False
+                # These two ask about the US, so only your US-specific answers may answer them.
+                logistics = (answers or {}).get("logistics") or {}
+                for field, key in (
+                    ("requireSponsorship", "require_us_visa_sponsorship"),
+                    ("usAuthorized", "work_authorization_us"),
+                ):
+                    value = {"yes": "true", "true": "true", "no": "false", "false": "false"}.get(
+                        str(logistics.get(key, "")).strip().lower()
+                    )
+                    ids = [f"form-input--{field}--{v}" for v in ("true", "false")]
+                    if value and not any(
+                        page.locator(f"#{i}").count() > 0 and page.locator(f"#{i}").first.is_checked() for i in ids
+                    ):
+                        self._check_control(page, f"form-input--{field}--{value}")
+                        wrote = True
                 sal_inp = page.locator("#form-input--expectedSalary").first
                 pay = (answers or {}).get("compensation") or {}
                 salary = str(pay.get("wellfound_expected_salary_inr") or pay.get("expected_ctc_inr") or "").strip()
@@ -1176,16 +1220,9 @@ class WellfoundAdapter(PlatformAdapter):
                     else:
                         sal_inp.press("Enter")
                     time.sleep(1.2)
-                for bucket in ("618157", "618158", "618159", "618160", "618161", "618162"):
-                    any_checked = any(
-                        page.locator(f"#form-input--{bucket}--{opt}").first.is_checked()
-                        for opt in ("very_interested", "interested", "not_interested")
-                        if page.locator(f"#form-input--{bucket}--{opt}").count() > 0
-                    )
-                    if not any_checked:
-                        self._check_control(page, f"form-input--{bucket}--interested")
-                time.sleep(0.5)
-                updated_parts.append("preferences")
+                    wrote = True
+                if wrote:
+                    updated_parts.append("preferences")
             except Exception as exc:
                 if exc.__class__.__name__ == "CaptchaOrBlockError":
                     raise
@@ -1198,37 +1235,26 @@ class WellfoundAdapter(PlatformAdapter):
                 check_page_safety(page, self.platform)
                 self._ensure_logged_in(page)
 
+                wrote = False
                 crit = page.locator("#form-input--criteria").first
-                if crit.count() > 0:
-                    stack = claimed(prof, ["RAG", "LangChain", "LangGraph", "Python", "TypeScript"])
-                    goal_text = (
-                        "Entry-level AI / Generative AI Engineer or Full-Stack AI Engineer building LLM apps"
-                        + (f" with {', '.join(stack[:-1])} & {stack[-1]}" if len(stack) > 1 else "")
-                        + "."
-                    )[:150]
-                    crit.fill(goal_text)
+                if career_goal and crit.count() > 0 and not (crit.input_value() or "").strip():
+                    crit.fill(career_goal)
                     crit.press("Tab")
-                for cid in ("form-input--1--638172", "form-input--2--638174", "form-input--8--very_interested", "form-input--9--interested"):
-                    self._check_control(page, cid)
-                checked_vals = sum(
-                    1
-                    for vid in ("638180", "638181", "638182", "638183", "638184", "638185", "638186", "638187", "638188")
-                    if page.locator(f"#form-input--5--{vid}").count() > 0
-                    and page.locator(f"#form-input--5--{vid}").first.is_checked()
-                )
-                for vid in ("638187", "638186"):
-                    if checked_vals >= 2:
-                        break
-                    cb = page.locator(f"#form-input--5--{vid}").first
-                    if cb.count() > 0 and not cb.is_checked():
-                        self._check_control(page, f"form-input--5--{vid}")
-                        checked_vals += 1
-                for market in ("Artificial Intelligence / Machine Learning", "Enterprise Software", "Developer Tools"):
-                    self._select_react_option(page, "#react-select-form-input--11-input", market)
-                for tech in claimed(prof, ["Python", "JavaScript", "SQL", "Node.js"]):
-                    self._select_react_option(page, "#react-select-form-input--13-input", "Javascript" if tech == "JavaScript" else tech)
+                    wrote = True
+                techs = [
+                    "Javascript" if t == "JavaScript" else t
+                    for t in claimed(prof, ["Python", "JavaScript", "SQL", "Node.js"])
+                ]
+                for input_sel, terms_to_add in (
+                    ("#react-select-form-input--11-input", markets),
+                    ("#react-select-form-input--13-input", techs),
+                ):
+                    if terms_to_add and self._react_is_empty(page, input_sel):
+                        for term in terms_to_add:
+                            wrote = self._select_react_option(page, input_sel, term) or wrote
                 time.sleep(0.5)
-                updated_parts.append("culture")
+                if wrote:
+                    updated_parts.append("culture")
             except Exception as exc:
                 if exc.__class__.__name__ == "CaptchaOrBlockError":
                     raise

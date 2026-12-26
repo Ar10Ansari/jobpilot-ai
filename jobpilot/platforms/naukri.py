@@ -73,6 +73,22 @@ class _UrlTrigger:
         self._page.goto(self._url, wait_until="domcontentloaded")
 
 
+def _it_skill_years(answers: dict[str, Any] | None) -> dict[str, tuple[int, str]]:
+    """experience.skill_years from answers.yaml as {skill: (years, last used year or "")}.
+
+    An entry is a whole number of years, or {years: N, last_used: YYYY}. Anything else is skipped.
+    """
+    listed = ((answers or {}).get("experience") or {}).get("skill_years")
+    out: dict[str, tuple[int, str]] = {}
+    for name, entry in (listed.items() if isinstance(listed, dict) else []):
+        item = entry if isinstance(entry, dict) else {"years": entry}
+        years = str(item.get("years", "")).strip()
+        last_used = str(item.get("last_used") or "").strip()
+        if str(name).strip() and years.isdigit() and int(years) > 0:
+            out[str(name).strip()] = (int(years), last_used if re.fullmatch(r"(?:19|20)\d\d", last_used) else "")
+    return out
+
+
 class NaukriAdapter(PlatformAdapter):
     platform = "naukri"
 
@@ -573,9 +589,7 @@ class NaukriAdapter(PlatformAdapter):
         target_fields = set(fields or default_fields)
         terms = get_exclude_terms() if exclude_terms is None else exclude_terms
         prof = profile or {}
-        py_years = str(((answers or {}).get("experience") or {}).get("python_years") or "").strip()
-        it_years = f"{py_years} Year" + ("" if py_years == "1" else "s") if py_years.isdigit() else ""
-        this_year = str(time.localtime().tm_year)
+        it_map = _it_skill_years(answers)
 
         headline = str(profile_copy.get("naukri_headline") or "")
         summary = str(profile_copy.get("naukri_summary") or "")
@@ -584,7 +598,7 @@ class NaukriAdapter(PlatformAdapter):
             desired_skills = [str(s).strip() for s in (profile_copy.get("naukri_skills") or []) if str(s).strip()]
 
         hits = find_excluded_terms(
-            {"headline": headline, "summary": summary, "skills": desired_skills, "profile": prof},
+            {"headline": headline, "summary": summary, "skills": desired_skills, "profile": prof, "it_skills": list(it_map)},
             terms,
         )
         if hits:
@@ -716,7 +730,8 @@ class NaukriAdapter(PlatformAdapter):
                 self._close_modal(page)
                 manual_parts.append(f"skills ({exc})")
 
-        if "it_skills" in target_fields and desired_skills:
+        # IT skills state years per skill, so only the skills you listed with years are touched.
+        if "it_skills" in target_fields and it_map:
             try:
                 it_snapshot = page.evaluate(
                     """() => {
@@ -725,10 +740,10 @@ class NaukriAdapter(PlatformAdapter):
                     }"""
                 )
                 existing_it = str(it_snapshot or "").lower()
-                # Normalize any IT skill still showing 0 Year 0 Month to the saved years of experience.
-                it_updated = 0
-                for edit_label in ("Edit Retrieval-augmented generation (RAG)", "Edit LLM Apis"):
-                    row_edit = page.locator(f'[aria-label="{edit_label}"]').first
+                it_added = it_updated = 0
+                for skill, (years, last_used) in it_map.items():
+                    years_label = f"{years} Year" + ("" if years == 1 else "s")
+                    row_edit = page.locator(f'[aria-label={css_quote("Edit " + skill)} i]').first
                     if row_edit.count() > 0 and row_edit.is_visible(timeout=600):
                         try:
                             row_edit.evaluate("el => el.scrollIntoView({block: 'center'})")
@@ -736,46 +751,44 @@ class NaukriAdapter(PlatformAdapter):
                             row_edit.scroll_into_view_if_needed(timeout=3000)
                         row_edit.click()
                         time.sleep(1.0)
-                        last_used_val = (page.locator("#FIELD-DROPDOWN-LAST-USEDFor").last.input_value() or "").strip()
+                        # Fill only what the row leaves blank (or at zero); never replace your own entry.
+                        changed = False
                         yrs_val = (page.locator("#itskills-exp-years-droopeFor").last.input_value() or "").strip()
-                        if it_years and (not last_used_val or "0 year" in yrs_val.lower()):
-                            self._select_naukri_dropdown(page, "#FIELD-DROPDOWN-LAST-USEDFor", this_year)
-                            self._select_naukri_dropdown(page, "#itskills-exp-years-droopeFor", it_years)
-                            self._select_naukri_dropdown(page, "#itskills-exp-months-droopeFor", "0 Month")
+                        months_val = (page.locator("#itskills-exp-months-droopeFor").last.input_value() or "").strip()
+                        if all(re.match(r"(?:0\D*)?$", v) for v in (yrs_val, months_val)):
+                            changed = self._select_naukri_dropdown(page, "#itskills-exp-years-droopeFor", years_label)
+                            if changed:
+                                self._select_naukri_dropdown(page, "#itskills-exp-months-droopeFor", "0 Month")
+                        last_val = (page.locator("#FIELD-DROPDOWN-LAST-USEDFor").last.input_value() or "").strip()
+                        if last_used and not last_val:
+                            changed = self._select_naukri_dropdown(page, "#FIELD-DROPDOWN-LAST-USEDFor", last_used) or changed
+                        if changed:
                             self._click_save(page)
                             it_updated += 1
                         else:
                             self._close_modal(page)
-
-                priority_it = [
-                    s for s in desired_skills
-                    if s.lower() not in existing_it and any(
-                        tok in s.lower() for tok in ("generative", "rag", "retrieval", "prompt", "prisma", "supabase", "llm", "git", "tailwind", "vite", "vercel")
-                    )
-                ][:5] if it_years else []  # no saved years: add nothing rather than guess
-                it_added = 0
-                for skill in priority_it:
+                        continue
+                    if re.search(rf"(?<![a-z0-9]){re.escape(skill.lower())}(?![a-z0-9])", existing_it):
+                        continue
                     add_it = page.locator('[aria-label="Add details IT skills"], #lazyITSkills .add').first
                     if add_it.count() == 0 or not add_it.is_visible(timeout=1000):
                         # Naukri removes 'Add details' once the 10-skill IT Skills limit is reached.
-                        break
+                        continue
                     add_it.scroll_into_view_if_needed(timeout=4000)
                     add_it.click()
                     time.sleep(1.0)
-                    save_vis = page.locator(
-                        'div[role="dialog"] button:has-text("Save"), [class*="modal"] button:has-text("Save"), button:has-text("Save"):visible'
-                    )
-                    if save_vis.count() == 0:
-                        self._close_modal(page)
-                        break
-                    self._fill_naukri_suggester(
+                    named = self._fill_naukri_suggester(
                         page,
                         'input#FIELD_SUGGESTER_SKILL_SOFTWARE_NAME, input[placeholder*="Skill / Software name"]',
                         skill,
                     )
-                    self._select_naukri_dropdown(page, "#FIELD-DROPDOWN-LAST-USEDFor", this_year)
-                    self._select_naukri_dropdown(page, "#itskills-exp-years-droopeFor", it_years)
+                    if not named or not self._select_naukri_dropdown(page, "#itskills-exp-years-droopeFor", years_label):
+                        self._close_modal(page)
+                        manual_parts.append(f"it_skills ({skill}: could not enter it)")
+                        continue
                     self._select_naukri_dropdown(page, "#itskills-exp-months-droopeFor", "0 Month")
+                    if last_used:
+                        self._select_naukri_dropdown(page, "#FIELD-DROPDOWN-LAST-USEDFor", last_used)
                     self._click_save(page)
                     it_added += 1
                 updated_parts.append(f"it_skills (+{it_added}, upd={it_updated})")
