@@ -13,6 +13,7 @@ from jobpilot.logger import get_logger
 from jobpilot.matcher import find_excluded_title_term, get_exclude_title_terms
 from jobpilot.platforms.base import ApplyResult, JobPosting, PlatformAdapter, upload_through_chooser
 from jobpilot.platforms.external_apply import apply_on_external_site
+from jobpilot.platforms.linkedin_choices import fill_choice_groups
 from jobpilot.safety import check_page_safety
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
@@ -590,10 +591,19 @@ class LinkedInAdapter(PlatformAdapter):
         if page is None:
             return False
         selector = ':is(dialog[open], [role="dialog"]) :is(button, label)'
-        try:
-            upload_through_chooser(page, selector, resume_path, text="Upload resume", starts=True)
-        except Exception as exc:
-            logger.warning("Resume upload through LinkedIn's upload control failed: %s", exc)
+        # Right after the step appears the browser can drop its session ("Session with given id not
+        # found") while the page's frames are still changing. Uploading the same CV again submits
+        # nothing, so settle and try again.
+        for attempt in range(1, 4):
+            try:
+                upload_through_chooser(page, selector, resume_path, text="Upload resume", starts=True)
+                break
+            except Exception as exc:
+                logger.warning("Resume upload through LinkedIn's upload control failed (try %d of 3): %s", attempt, exc)
+                time.sleep(3)
+                if resume_path.name in self._listed_resumes(modal):
+                    break  # the file arrived although the call reported an error
+        else:
             return False
         for _ in range(10):
             if resume_path.name in self._listed_resumes(modal):
@@ -651,6 +661,8 @@ class LinkedInAdapter(PlatformAdapter):
             answer = form_answerer.answer_question(label, options=options, job_context=job)
             select_el.select_option(label=answer)
             filled_questions.append(label)
+
+        filled_questions.extend(fill_choice_groups(modal, job, form_answerer))
 
         fieldsets = modal.locator("fieldset")
         fs_cnt = fieldsets.count()

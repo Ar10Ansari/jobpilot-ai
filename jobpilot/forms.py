@@ -291,6 +291,20 @@ class FormAnswerer:
         self.ai_deferred = []
         self.approved_answers = {k.strip().lower(): v for k, v in (approved_answers or {}).items()}
 
+    def _accepts_office_city(self, question: str) -> bool:
+        """"Are you okay working from our <city> office?" Yes, for cities listed in logistics.onsite_ok_cities.
+
+        Relocating and on-site work must also be saved as fine. Narrow on purpose: nothing about already living there, shifts, weekends, bonds, pay or six-day weeks.
+        """
+        q = question.lower()
+        saved = self.answers.get("logistics") or {}
+        cities = [c.strip().lower() for c in str(saved.get("onsite_ok_cities") or "").split(",") if c.strip()]
+        if not (any(re.search(rf"\b{re.escape(c)}\b", q) for c in cities) and re.search(r"office|on-?site|relocat", q) and re.search(r"\b(okay|ok|comfortable|willing|able|open)\b", q)):
+            return False
+        if re.search(r"current|resid|living|already|based|night|shift|weekend|saturday|\b6\s*days|bond|unpaid|own (cost|expense)|without", q):
+            return False
+        return all(str(saved.get(k, "")).strip().lower() == "yes" for k in ("willing_to_relocate", "comfortable_onsite"))
+
     def _lookup_custom_question(self, question: str) -> str | None:
         custom = self.answers.get("custom_questions") or {}
         if not isinstance(custom, dict):
@@ -524,6 +538,11 @@ class FormAnswerer:
             residence_ans = self._residence_region_answer(q, options if is_mc else None)
             if residence_ans is not None:
                 return residence_ans
+
+        if own_answer is None and self._accepts_office_city(q):
+            yes = self._match_option("Yes", options or []) if is_mc else "Yes"
+            if yes is not None:
+                return yes
 
         # 1. Check standard mapped answers.yaml keys.
         mapped_pair = None if other_country else map_question_to_yaml_key(q)

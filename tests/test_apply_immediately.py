@@ -123,6 +123,16 @@ def test_linkedin_does_not_send_a_stored_cv_in_place_of_the_tailored_one(tmp_pat
             LinkedInAdapter()._attach_resume(modal, tmp_path / "cv_job_7.pdf", live=True)
 
 
+def test_linkedin_retries_the_upload_after_a_dropped_browser_session(tmp_path: Path) -> None:
+    cv = tmp_path / "cv_job_7.pdf"
+    modal = _modal(["Resume old_resume.pdf Upload resume"] * 2 + ["Resume cv_job_7.pdf old_resume.pdf"])
+    dropped = RuntimeError("Session with given id not found.")
+    with patch("jobpilot.platforms.linkedin.upload_through_chooser", side_effect=[dropped, None]) as upload, \
+         patch("jobpilot.platforms.linkedin.time.sleep"):
+        LinkedInAdapter()._attach_resume(modal, cv, live=True)
+    assert upload.call_count == 2
+
+
 def test_current_job_title_is_never_the_title_applied_for() -> None:
     answerer = FormAnswerer(answers={"experience": {"current_title": "Freelancer"}}, profile={})
     assert answerer.answer_question("Current Job Title", job_context={"title": "Senior Wizard"}) == "Freelancer"

@@ -46,6 +46,7 @@ logistics:
   comfortable_remote: "Yes"
   comfortable_hybrid: "Yes"
   comfortable_onsite: "Yes"
+  onsite_ok_cities: ""  # e.g. "Hyderabad": answers "yes" to on-site questions naming these cities
 
 education:
   highest_degree: "B.Sc. Computer Science"
