@@ -332,3 +332,29 @@ def mask_phone(text: str) -> str:
         return "(none)" if not digits else "*" * len(digits)
     code = f"+{digits[:-10]} " if raw.startswith("+") and len(digits) > 10 else ""
     return f"{code}{'*' * 8}{digits[-2:]}"
+
+
+# Only ever declines: "Accept" is never clicked. Looks inside cookie/consent boxes only.
+_DECLINE_COOKIES_JS = """() => {
+  const boxes = document.querySelectorAll('[data-consent-ui], [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], [aria-label*="cookie" i]');
+  const decline = /^(reject|reject all|reject non-essential|decline|decline all|(use )?only (necessary|essential)( cookies)?|(use )?(necessary|essential) (cookies )?only|(use )?(necessary|essential) cookies)$/i;
+  for (const box of boxes) {
+    // A cookie banner, never the page itself or a consent question inside an application form.
+    if (box === document.body || box === document.documentElement) continue;
+    if (box.closest('form') || box.querySelector('form, input[type="text"], input[type="email"], input[type="file"], textarea')) continue;
+    if (!/cookie/i.test(box.innerText || '')) continue;
+    for (const el of box.querySelectorAll('button, [role="button"]')) {
+      if (el.offsetWidth && decline.test((el.innerText || '').trim())) { el.click(); return true; }
+    }
+  }
+  return false;
+}"""
+
+
+def decline_cookie_banner(page: Any) -> bool:
+    """Close a cookie banner that covers the form, keeping only necessary cookies."""
+    try:
+        return page.evaluate(_DECLINE_COOKIES_JS) is True
+    except Exception as exc:
+        logger.debug("Cookie banner not checked: %s", exc)
+        return False

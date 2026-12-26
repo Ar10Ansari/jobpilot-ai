@@ -22,6 +22,8 @@ Also, `autopilot --live` (and `daemon --live`, which runs it) refreshes Naukri a
 
 A live run can also email a recruiter, with your resume, when an address is printed in the posting.
 
+On external and unfamiliar sites, a cookie banner is closed only with its reject or necessary-only button (never "Accept"), also in a dry run. If an Apply button only opens a sign-in window, the job is left as manual for you to sign in once. An "Apply on company website" button is followed as a hand-off, not treated as the final submit.
+
 ## How it works
 
 ```

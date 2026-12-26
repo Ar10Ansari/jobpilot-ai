@@ -20,7 +20,7 @@ from jobpilot.forms import (
 )
 from jobpilot.gemini_client import GeminiClient
 from jobpilot.logger import get_logger
-from jobpilot.platforms.base import ApplyResult, TailoredContent
+from jobpilot.platforms.base import ApplyResult, TailoredContent, decline_cookie_banner
 from jobpilot.browse_bridge import action_may_have_landed
 from jobpilot.safety import CaptchaOrBlockError, check_page_safety
 from jobpilot.workflow import page_says_job_closed, page_says_you_applied
@@ -254,6 +254,10 @@ def _is_final_form_button(label: str, elements: list[dict[str, Any]], reviewing:
     Only a bare "Apply" on a page with none of these is an opener; "Confirm" or "Finish" never is.
     """
     parts = [p for p in _label_parts(label) if _FORM_COMMIT_RE.search(p)]
+    # "Apply on company website" opens the employer's form; it never sends anything. A job
+    # page has search boxes, so its form fields say nothing about this button.
+    if _HANDOFF_RE.search(label):
+        return False
     if not parts:
         return False
     return reviewing or _page_has_form_fields(elements) or any(not p.lower().startswith("apply") for p in parts)
@@ -261,6 +265,18 @@ def _is_final_form_button(label: str, elements: list[dict[str, Any]], reviewing:
 
 def _plain(value: str) -> str:
     return re.sub(r"^https?://(?:www\.)?|/$", "", re.sub(r"\s+", " ", str(value or "")).strip().lower())
+
+
+# Sites whose Apply button only opens a sign-in or sign-up window for a visitor.
+_SIGN_IN_FIRST_HOSTS = ("cutshort.io", "hirist.com", "hirist.tech", "ratch.ai", "account.ycombinator.com")
+_SIGN_IN_TEXT_RE = re.compile(r"get otp|one time password|log ?in here|sign (?:in|up) to (?:apply|continue)|login to apply", re.I)
+
+
+def _wants_sign_in(url: str, body_lower: str, has_fields: bool = False) -> bool:
+    host = urlparse(url or "").netloc.lower()
+    listed = any(host == h or host.endswith("." + h) for h in _SIGN_IN_FIRST_HOSTS)
+    # "Log in here" beside a guest application form is only a hint, not a wall.
+    return listed or (not has_fields and bool(_SIGN_IN_TEXT_RE.search(body_lower or "")))
 
 
 class BrowserAction(BaseModel):
@@ -621,6 +637,8 @@ class AIBrowserAgent:
         last_page_sig = ""
         for step in range(1, self.max_steps + 1):
             check_page_safety(page, platform=platform_for_page(page))
+            if not self._submit_sent:
+                decline_cookie_banner(page)
 
             text_known = True
             try:
@@ -726,6 +744,15 @@ class AIBrowserAgent:
                 stalled_clicks = 0
             last_page_sig = page_sig
             if stalled_clicks >= 3:
+                if _wants_sign_in(url, body_lower, _page_has_form_fields(elements)):
+                    site = urlparse(url).netloc.removeprefix("www.")
+                    return (
+                        ApplyResult(
+                            status="manual",
+                            notes=f"External site requires login/account creation: sign in to {site} once in Chrome, then retry ({url})",
+                        ),
+                        discovered_email,
+                    )
                 return (
                     ApplyResult(
                         status="manual",
