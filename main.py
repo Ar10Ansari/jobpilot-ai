@@ -191,7 +191,9 @@ def main(argv: list[str] | None = None) -> int:
 
     config = load_config(resolved_cfg, project_root=project_root)
     log_path = (config.get("storage") or {}).get("log_path", "data/run.log")
-    setup_logger(log_path=log_path, project_root=Path(config["_project_root"]))
+    # A schedule preview writes nothing, not even the log file.
+    if not (args.command == "schedule-task" and args.print_only):
+        setup_logger(log_path=log_path, project_root=Path(config["_project_root"]))
 
     # Every --live path goes through here, including the daemon and the scheduled task.
     if getattr(args, "live", False) and not (getattr(args, "remove", False) or getattr(args, "print_only", False)):
@@ -265,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "schedule-task":
         if args.remove:
-            print(json.dumps(remove_windows_schedule(), indent=2))
+            print(json.dumps(remove_windows_schedule(print_only=args.print_only), indent=2))
             return 0
         res = setup_windows_schedule(
             config,
@@ -282,7 +284,11 @@ def main(argv: list[str] | None = None) -> int:
             live=args.live,
             platforms=args.platform,
             respect_active_hours=not args.ignore_active_hours,
+            enforce_first_dry_run=True,
         )
+        if summary.get("blocked_first_run_live"):
+            print(f"Refusing --live: {summary.get('message')}", file=sys.stderr)
+            return 1
         print(json.dumps(summary, indent=2))
         return 1 if summary.get("halted_by_safety") else 0
 

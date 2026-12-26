@@ -16,7 +16,9 @@ A word that is part of one of your non-AI roles is ignored in `search.exclude_ti
 
 **Read this before running anything.**
 
-- Automated browsing and applying can violate the terms of LinkedIn, Naukri, Indeed, Wellfound, Internshala and other sites. Your account can be restricted or permanently banned. **You use this at your own risk.** Delays and daily caps do not make it permitted or undetectable.
+> **Warning:** LinkedIn and other job sites forbid automated applying. Your account may be restricted or permanently banned. You are responsible for how you use this tool.
+
+- This covers LinkedIn, Naukri, Indeed, Wellfound, Internshala and other sites. **You use this at your own risk.** Delays and daily caps do not make it permitted or undetectable.
 - Use dry runs and manual review. You are responsible for everything submitted in your name; AI-written answers can be wrong.
 - Do not use it to misstate your experience or to send unwanted email.
 - Your resume text, profile and form questions are sent to Google's Gemini API.
@@ -26,7 +28,7 @@ A word that is part of one of your non-AI roles is ignored in `search.exclude_ti
 - `python main.py profiles` edits your site profiles after asking per field (`--yes` skips the questions). Use `--audit-only` or `--generate-only` to avoid edits.
 - `python main.py naukri-refresh` re-uploads your resume to Naukri and tweaks the headline.
 
-Also, `autopilot --live` (and `daemon --live`, which runs it) refreshes Naukri and updates site profiles **without asking**, about weekly. This happens before the first-dry-run check. `run --live` skips both.
+Also, `autopilot --live` (and `daemon --live`, which runs it) refreshes Naukri and updates site profiles **without asking**, about weekly. This happens before the first-dry-run check. `run --live` does neither.
 
 What `profiles` writes about your wishes comes only from your own settings, and only where the site has nothing yet:
 
@@ -122,7 +124,7 @@ python main.py run --live
 | `python main.py outcome <id> reply` / `outcomes` | Record and view results |
 | `python main.py login <site>` | Open a site for sign-in |
 | `python main.py daemon [--live]` | Repeat autopilot every few hours |
-| `python main.py schedule-task --time 10:00` (`--remove`, `--print-only`) | Windows daily task |
+| `python main.py schedule-task --time 10:00` (`--remove`, `--print-only`) | Windows daily task; `--print-only` only shows the command and changes nothing |
 
 Add `--help` to any command for its options.
 

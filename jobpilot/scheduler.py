@@ -33,10 +33,14 @@ def validate_time_in_active_hours(run_time: str, config: dict[str, Any]) -> str:
     return f"{t.hour:02d}:{t.minute:02d}"
 
 
+def runner_batch_path(config: dict[str, Any]) -> Path:
+    return Path(config.get("_project_root", DEFAULT_PROJECT_ROOT)) / "data" / "run_autopilot.bat"
+
+
 def write_runner_batch(config: dict[str, Any], live: bool = False) -> Path:
     """Create data/run_autopilot.bat that activates venv and runs autopilot."""
     root = Path(config.get("_project_root", DEFAULT_PROJECT_ROOT))
-    bat_path = root / "data" / "run_autopilot.bat"
+    bat_path = runner_batch_path(config)
     bat_path.parent.mkdir(parents=True, exist_ok=True)
     py_exe = sys.executable
     live_flag = " --live" if live else ""
@@ -55,9 +59,9 @@ def build_schtasks_command(
     live: bool = False,
     task_name: str = "JobPilotAutopilot",
 ) -> list[str]:
-    """Validate schedule time and build the schtasks /Create command."""
+    """Validate schedule time and build the schtasks /Create command. Writes nothing."""
     hhmm = validate_time_in_active_hours(run_time, config)
-    bat_path = write_runner_batch(config, live=live)
+    bat_path = runner_batch_path(config)
     return [
         "schtasks",
         "/Create",
@@ -86,6 +90,8 @@ def setup_windows_schedule(
     if print_only:
         return {"created": False, "command": cmd_str}
 
+    # Only a real registration writes the runner: a preview must not change an existing task.
+    write_runner_batch(config, live=live)
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return {
         "created": proc.returncode == 0,
@@ -96,9 +102,11 @@ def setup_windows_schedule(
     }
 
 
-def remove_windows_schedule(task_name: str = "JobPilotAutopilot") -> dict[str, Any]:
-    """Remove the JobPilot scheduled task from Windows Task Scheduler."""
+def remove_windows_schedule(task_name: str = "JobPilotAutopilot", print_only: bool = False) -> dict[str, Any]:
+    """Remove (or preview removing) the JobPilot scheduled task from Windows Task Scheduler."""
     cmd = ["schtasks", "/Delete", "/TN", task_name, "/F"]
+    if print_only:
+        return {"removed": False, "command": " ".join(cmd)}
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return {
         "removed": proc.returncode == 0,
