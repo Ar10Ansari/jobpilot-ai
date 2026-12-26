@@ -9,7 +9,7 @@ from typing import Any, Iterator
 from urllib.parse import quote_plus
 
 from jobpilot.facts import claimed, degree_field, education_span, school_key
-from jobpilot.config import get_exclude_terms, is_fill_me
+from jobpilot.config import first_filled, get_exclude_terms, is_fill_me
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
@@ -426,14 +426,14 @@ class WellfoundAdapter(PlatformAdapter):
             personal = (personal.get("personal") or {}) if isinstance(personal, dict) else {}
             own_profile = getattr(form_answerer, "profile", None)
             own_profile = own_profile if isinstance(own_profile, dict) else {}
-            city = str(personal.get("city") or own_profile.get("location") or "").split(",")[0].strip()
+            city = str(first_filled(personal.get("city"), own_profile.get("location")) or "").split(",")[0].strip()
             loc_radio = dialog.locator('input[name="qualification.location.action"][value="living_in"], input[id*="qualification.location.action--living_in"]').first
             if loc_radio.count() > 0:
                 try:
                     if not loc_radio.is_checked():
                         loc_radio.check(force=True)
                     loc_inp = dialog.locator('input[id*="qualification.location.locationId-input"]').first
-                    if city and city != "FILL_ME" and loc_inp.count() > 0 and loc_inp.is_visible(timeout=300):
+                    if city and loc_inp.count() > 0 and loc_inp.is_visible(timeout=300):
                         loc_inp.click(force=True)
                         loc_inp.fill(city)
                         time.sleep(0.8)
@@ -594,7 +594,8 @@ class WellfoundAdapter(PlatformAdapter):
                     pass
             return ApplyResult(status="manual", notes=str(exc), missing_question=exc.question)
 
-    def _select_react_option(self, page: Any, input_sel: str, term: str) -> bool:
+    def _select_react_option(self, page: Any, input_sel: str, term: str, exact: bool = False) -> bool:
+        """Pick `term` in a react-select. With `exact`, only an option reading exactly that (any case)."""
         try:
             inp = page.locator(input_sel).first
             if inp.count() == 0:
@@ -624,6 +625,18 @@ class WellfoundAdapter(PlatformAdapter):
                     time.sleep(0.55)
                 except Exception:
                     pass
+
+            if exact:
+                options = page.locator('[id^="react-select-"][id*="-option-"], div[class*="select__option"]:visible')
+                for i in range(options.count()):
+                    option = options.nth(i)
+                    if (option.inner_text(timeout=400) or "").strip().casefold() == term.strip().casefold():
+                        option.scroll_into_view_if_needed(timeout=1500)
+                        option.click(timeout=2000)
+                        time.sleep(0.5)
+                        return True
+                inp.press("Escape")
+                return False
 
             for opt_sel in (
                 f'[id^="react-select-"][id*="-option-"]:text-is("{term}")',
@@ -932,7 +945,9 @@ class WellfoundAdapter(PlatformAdapter):
         target_roles = [str(r).strip() for r in (((config or {}).get("search") or {}).get("roles") or []) if str(r).strip()]
         own = (answers or {}).get("wellfound") or {}
         career_goal = "" if is_fill_me(own.get("career_goal")) else str(own["career_goal"]).strip()[:150]
-        markets = [str(m).strip() for m in (own.get("markets") or []) if not is_fill_me(m)]
+        listed = own.get("markets")
+        listed = [listed] if isinstance(listed, str) else listed if isinstance(listed, list) else []
+        markets = [str(m).strip() for m in listed if not is_fill_me(m)]
         desired_skills = ordered_resume_skills(prof, list(profile_copy.get("naukri_skills") or []))
         if not desired_skills:
             desired_skills = [str(s).strip() for s in (profile_copy.get("naukri_skills") or []) if str(s).strip()]
@@ -980,11 +995,11 @@ class WellfoundAdapter(PlatformAdapter):
                         primary = "#react-select-form-input--primaryRole-input"
                         if self._react_is_empty(page, primary):
                             # The site's list is closed: take your first search role that it offers.
-                            wrote = any(self._select_react_option(page, primary, r) for r in target_roles)
+                            wrote = any(self._select_react_option(page, primary, r, exact=True) for r in target_roles)
                         open_to = "#react-select-form-input--roleIds-input"
                         if self._react_is_empty(page, open_to):
                             for open_role in target_roles:
-                                wrote = self._select_react_option(page, open_to, open_role) or wrote
+                                wrote = self._select_react_option(page, open_to, open_role, exact=True) or wrote
                         if wrote:
                             updated_parts.append("roles")
                     except Exception as exc:
@@ -1262,7 +1277,7 @@ class WellfoundAdapter(PlatformAdapter):
                 ):
                     if terms_to_add and self._react_is_empty(page, input_sel):
                         for term in terms_to_add:
-                            wrote = self._select_react_option(page, input_sel, term) or wrote
+                            wrote = self._select_react_option(page, input_sel, term, exact=True) or wrote
                 time.sleep(0.5)
                 if wrote:
                     updated_parts.append("culture")

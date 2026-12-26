@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 from jobpilot.ats_resume import render_jake_onepage_tex
 from jobpilot.forms import FormAnswerer
 from jobpilot.gemini_client import GeminiAPIError
-from jobpilot.matcher import evaluate_job, get_exclude_title_terms, is_relevant_job
+from jobpilot.matcher import evaluate_job, get_exclude_title_terms, is_relevant_job, uses_ai_wording
 from jobpilot.platforms.internshala import build_internshala_search_urls
 from jobpilot.platforms.wellfound import _build_wellfound_discovery_urls
 from jobpilot.profile_optimizer import audit_and_generate_profile_copy
@@ -114,3 +114,15 @@ def test_discovery_feeds_follow_the_roles() -> None:
     assert any("artificial-intelligence" in u for u in ai)
     retail = _build_wellfound_discovery_urls(["Retail Associate"], ["India"])
     assert retail[0][0].endswith("/retail-associate/india")
+
+
+def test_ai_family_roles_keep_the_ai_gate_and_their_own_titles() -> None:
+    for role in ("Machine Learning Engineer", "ML Engineer", "Data Scientist", "Deep Learning Engineer",
+                 "Computer Vision Engineer"):
+        assert is_relevant_job("Generative AI Engineer", "Build LLM and RAG systems.", [role])[0], role
+        assert is_relevant_job(role, "Train and ship models.", [role])[0], role
+        assert uses_ai_wording([role]), role
+        assert not is_relevant_job(JOB["title"], JOB["description"], [role])[0], role
+    cfg = _config(["Machine Learning Engineer"])
+    cfg["search"]["exclude_title_terms"] = ["machine learning engineer", "sales"]
+    assert get_exclude_title_terms(cfg) == ["sales"]

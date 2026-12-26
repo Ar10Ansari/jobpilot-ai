@@ -6,7 +6,7 @@ The defaults target entry-level AI and Generative AI roles in India; edit `confi
 
 `search.roles` decides what counts as a relevant job and how text about you is worded:
 
-- **AI roles only** (the default): a posting must be substantively AI/GenAI/LLM work, and cover notes, headlines and profile copy are worded for AI roles.
+- **AI roles only** (the default; machine learning, ML, deep learning, computer vision and data scientist roles count as AI roles): a posting must be substantively AI/GenAI/LLM work, or its title must match one of your roles that has no AI word in it, and cover notes, headlines and profile copy are worded for AI roles.
 - **Other roles** (for example `Backend Developer` or `Data Analyst`): a posting's title must contain every word of one of your roles ("engineer" and "developer" count as the same word). Cover notes, emails, profile copy, the tailored CV's skill headings and the search feeds carry no AI wording of their own; skills from your resume are still listed.
 - **A mix**: AI postings and title matches are both kept; AI wording is used only for the AI postings, and profile copy names your configured roles.
 
@@ -36,6 +36,8 @@ What `profiles` writes about your wishes comes only from your own settings, and 
 - Wellfound US visa sponsorship and authorisation: `logistics.require_us_visa_sponsorship` and `logistics.work_authorization_us`.
 - Wellfound career goal and markets: `wellfound.career_goal` and `wellfound.markets`.
 - Naukri IT skills: only skills listed with their years in `experience.skill_years`.
+
+Roles, markets and IT skills are picked only when the site offers exactly the name you wrote (any case); otherwise they are left for you. The experience section is not covered by these rules: `profiles` can overwrite the title and description of an existing experience entry, so check that field before confirming it.
 
 Anything unset is left for you, including Wellfound's job-interest and other culture questions, which are never ticked. The unattended weekly sync does not touch Wellfound roles, preferences or culture.
 
@@ -96,7 +98,7 @@ A dry run still opens job sites, fills forms and calls Gemini, but stops before 
 python main.py run --live
 ```
 
-Every `--live` command refuses to start if `data/answers.yaml` is missing, or if the name, email, phone or links in it or in `data/profile.json` are still the shipped example's (or `FILL_ME` for name, email and phone). `doctor` reports the same. This check does not cover `profiles` or `naukri-refresh`.
+Every `--live` command, `naukri-refresh`, and `profiles` (except with `--audit-only` or `--generate-only`) refuse to start if `data/answers.yaml` is missing, if no name, email or phone is set, or if those or the links, employer, school, project or certificate in `data/answers.yaml` or `data/profile.json` are still the shipped example's (or `FILL_ME` for name, email and phone). `doctor` reports the same.
 
 `run` and `autopilot` also refuse `--live` until a dry run has completed. `apply-url` and `apply-manual` do not have that gate.
 

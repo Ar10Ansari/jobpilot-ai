@@ -26,6 +26,7 @@ browser:
 
 search:
   # Matching and generated wording follow this list. All AI/GenAI/LLM roles: postings must be AI work.
+  # Machine learning, ML, deep learning, computer vision and data scientist roles count as AI roles.
   # Other roles: a posting's title must contain the words of one of them, and no AI wording is written.
   # A word of a non-AI role overrides the same word in exclude_title_terms and senior_title_keywords.
   roles:

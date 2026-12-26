@@ -196,10 +196,15 @@ def main(argv: list[str] | None = None) -> int:
         setup_logger(log_path=log_path, project_root=Path(config["_project_root"]))
 
     # Every --live path goes through here, including the daemon and the scheduled task.
-    if getattr(args, "live", False) and not (getattr(args, "remove", False) or getattr(args, "print_only", False)):
+    live = getattr(args, "live", False) and not (getattr(args, "remove", False) or getattr(args, "print_only", False))
+    # These two edit live accounts without --live.
+    edits_profiles = args.command == "naukri-refresh" or (
+        args.command == "profiles" and not (args.audit_only or args.generate_only)
+    )
+    if live or edits_profiles:
         blockers = live_blockers(config)
         if blockers:
-            print("Refusing --live: your identity details are not set up.", file=sys.stderr)
+            print(f"Refusing {'--live' if live else args.command}: your identity details are not set up.", file=sys.stderr)
             for reason in blockers:
                 print(f"  - {reason}", file=sys.stderr)
             print("Put your own values in data/answers.yaml (and check data/profile.json), then run `python main.py doctor`.", file=sys.stderr)
@@ -226,7 +231,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "setup":
-        profile = run_setup(config)
+        try:
+            profile = run_setup(config)
+        except FileNotFoundError as exc:
+            print(f"{exc}. Put your resume there, then run `python main.py setup` again.", file=sys.stderr)
+            return 1
         print(f"Setup complete using model={get_gemini_model()}.")
         print(
             f"Parsed candidate: {profile.get('name')} | skills={len(profile.get('skills', []))} "

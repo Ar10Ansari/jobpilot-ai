@@ -13,7 +13,7 @@ from jobpilot.gemini_client import GeminiAPIError, GeminiClient
 from jobpilot.logger import get_logger
 from jobpilot.outcomes import applied_with_outcomes, outcome_cfg, score_adjustment
 from jobpilot.roles import AI_TITLE_HINT_RE as _AI_TITLE_HINT_RE
-from jobpilot.roles import configured_roles, non_ai_roles, title_matches_role
+from jobpilot.roles import configured_roles, non_ai_roles, roles_without_ai_words, title_matches_role
 from jobpilot.tracker import JobTracker
 
 logger = get_logger("matcher")
@@ -154,8 +154,8 @@ _ROLE_SYSTEM_INSTRUCTION = (
 
 
 def keywords_not_asked_for(keywords: list[str], config: dict[str, Any] | None) -> list[str]:
-    """Drop title keywords that are part of a non-AI role in search.roles: you asked for that role."""
-    asked = non_ai_roles(configured_roles(config))
+    """Drop title keywords that are part of a role in search.roles without AI words: you asked for that role."""
+    asked = roles_without_ai_words(configured_roles(config))
     return [k for k in keywords if not any(is_senior_title(role, [k], executive=False) for role in asked)]
 
 
@@ -378,13 +378,14 @@ def is_relevant_job(title: str, description: str, roles: list[str] | None = None
     """The relevance gate for search.roles.
 
     A list of AI roles (or no list) keeps the AI gate. Other roles match on the posting's
-    title; in a mixed list, a posting that passes the AI gate is kept as well.
+    title; in a mixed list, a posting that passes the AI gate is kept as well. A title that
+    matches an AI-family role such as "Machine Learning Engineer" is also kept.
     """
+    if title_matches_role(title, roles_without_ai_words(roles)):
+        return True, ""
     others = non_ai_roles(roles)
     if not others:
         return is_ai_relevant_job(title, description)
-    if title_matches_role(title, others):
-        return True, ""
     if len(others) < len(roles or []) and is_ai_relevant_job(title, description)[0]:
         return True, ""
     return False, "Title does not match any of your search.roles"

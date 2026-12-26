@@ -14,6 +14,11 @@ AI_TITLE_HINT_RE = re.compile(
     re.I,
 )
 
+# A configured role may also belong to the AI family without using any of the words above.
+AI_FAMILY_ROLE_RE = re.compile(
+    r"(?<![a-z0-9])(machine\s+learning|ml|deep\s+learning|computer\s+vision|data\s+scientist)(?![a-z0-9])", re.I
+)
+
 # Words in a configured role that a posting's title need not repeat.
 _LEVEL_WORDS = {"junior", "jr", "fresher", "entry", "level"}
 _SAME_WORD = {"developer": "engineer", "programmer": "engineer"}
@@ -24,9 +29,14 @@ def configured_roles(config: dict[str, Any] | None) -> list[str]:
     return [str(r).strip() for r in roles if str(r).strip()]
 
 
+def roles_without_ai_words(roles: list[str] | None) -> list[str]:
+    """The configured roles whose names have none of the AI title words."""
+    return [r for r in (roles or []) if str(r).strip() and not AI_TITLE_HINT_RE.search(str(r))]
+
+
 def non_ai_roles(roles: list[str] | None) -> list[str]:
     """The configured roles that are not AI roles. Empty for an AI list (and when nothing is set)."""
-    return [r for r in (roles or []) if str(r).strip() and not AI_TITLE_HINT_RE.search(str(r))]
+    return [r for r in roles_without_ai_words(roles) if not AI_FAMILY_ROLE_RE.search(str(r))]
 
 
 def _words(text: str) -> set[str]:

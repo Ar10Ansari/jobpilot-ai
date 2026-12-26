@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from jobpilot.facts import claimed, degree_field, degree_label, graduation_year, join_words, project_live_link
-from jobpilot.config import get_exclude_terms, is_fill_me
+from jobpilot.config import first_filled, get_exclude_terms, is_fill_me
 from jobpilot.gemini_client import (
     ExcludedTermError,
     GeminiAPIError,
@@ -330,7 +330,7 @@ class FormAnswerer:
         gh_link = next((x for x in links if "github.com" in x.lower() and x.lower().count("/") <= 2), None)
         li_link = next((x for x in links if "linkedin.com" in x.lower()), None)
 
-        raw_phone = (self.answers.get("personal") or {}).get("phone") or self.profile.get("phone")
+        raw_phone = first_filled((self.answers.get("personal") or {}).get("phone"), self.profile.get("phone"))
         local_phone = None
         country_code = None
         if not is_fill_me(raw_phone):
@@ -345,8 +345,8 @@ class FormAnswerer:
         if str(avail_sec.get("available_immediately") or "").strip().lower() == "yes" or str(avail_sec.get("notice_period_days") or "").strip() == "0":
             serving_notice = "No"
 
-        deg0 = str(edu0.get("degree") or (self.answers.get("education") or {}).get("highest_degree") or "")
-        yr0 = str((self.answers.get("education") or {}).get("graduation_year") or edu0.get("year") or "")
+        deg0 = str(first_filled(edu0.get("degree"), (self.answers.get("education") or {}).get("highest_degree")) or "")
+        yr0 = str(first_filled((self.answers.get("education") or {}).get("graduation_year"), edu0.get("year")) or "")
         graduated_val = "Yes" if re.search(r"\b20(?:1\d|2[0-5])\b", yr0) else None
         branch_val = degree_field(deg0) or None
         plat_source = str((job_context or {}).get("platform") or "").strip() or None

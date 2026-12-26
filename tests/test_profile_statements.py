@@ -5,11 +5,12 @@ The adapters run against static mock pages in a headless browser (no network, no
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from jobpilot.platforms.naukri import NaukriAdapter
+from jobpilot.platforms.naukri import NaukriAdapter, _it_skill_years
 from jobpilot.platforms.wellfound import WellfoundAdapter
 from jobpilot.profile_optimizer import ProfileAuditReport, ProfileCopy, optimize_and_fill_profiles
 from test_profile_page_scripts import browser  # noqa: F401  (fixture)
@@ -130,7 +131,7 @@ def test_wellfound_never_replaces_choices_already_on_the_site(browser) -> None:
     assert "Updated Wellfound sections: []" in msg
 
 
-def _naukri_page(rows: dict[str, tuple[str, str, str]]) -> str:
+def _naukri_page(rows: dict[str, tuple[str, str, str]], offered: list[str] | None = None) -> str:
     """An IT skills section whose dialog records each save as name|years|months|last used."""
     buttons = "".join(
         f"<button aria-label='Edit {name}' onclick='openRow(\"{name}\",\"{y}\",\"{m}\",\"{last}\")'>edit</button>{name}"
@@ -142,12 +143,16 @@ def _naukri_page(rows: dict[str, tuple[str, str, str]]) -> str:
       <input id=itskills-exp-years-droopeFor readonly onclick="menu(this, ['1 Year','2 Years','3 Years'])">
       <input id=itskills-exp-months-droopeFor readonly onclick="menu(this, ['0 Month','6 Months'])">
       <input id=FIELD-DROPDOWN-LAST-USEDFor readonly onclick="menu(this, ['2024','2025'])">
-      <ul id=m></ul><button onclick="save()">Save</button><button onclick="dlg.hidden=true">Cancel</button>
+      <ul class=Sdrop id=s></ul><ul id=m></ul><button onclick="save()">Save</button><button onclick="dlg.hidden=true">Cancel</button>
     </div>
     <script>
       window.saved = [];
       const f = [...dlg.querySelectorAll('input')];
-      function openRow(...v) {{ f.forEach((el, i) => el.value = v[i]); m.innerHTML = ''; dlg.hidden = false; }}
+      const offered = {json.dumps(offered)};  // null: the list offers exactly what was typed
+      f[0].oninput = () => {{ s.innerHTML = ''; (offered || [f[0].value]).forEach(t => {{
+        const li = document.createElement('li'); li.textContent = t;
+        li.onclick = () => {{ f[0].value = t; s.innerHTML = ''; }}; s.append(li); }}); }};
+      function openRow(...v) {{ f.forEach((el, i) => el.value = v[i]); m.innerHTML = s.innerHTML = ''; dlg.hidden = false; }}
       function menu(input, items) {{
         m.innerHTML = '';
         items.forEach(t => {{ const li = document.createElement('li'); li.textContent = t;
@@ -157,9 +162,9 @@ def _naukri_page(rows: dict[str, tuple[str, str, str]]) -> str:
     </script>"""
 
 
-def _run_naukri(browser, rows: dict, answers: dict) -> list[str]:
+def _run_naukri(browser, rows: dict, answers: dict, offered: list[str] | None = None) -> list[str]:
     page = browser.new_page()
-    page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=_naukri_page(rows)))
+    page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=_naukri_page(rows, offered)))
     adapter = NaukriAdapter()
     profile = {"skills": ["Python", "Prompt Engineering", "Git"]}
     with (
@@ -210,3 +215,40 @@ def test_unattended_sync_leaves_wellfound_wishes_alone(tmp_path, unattended: boo
     wishes = {"roles", "preferences", "culture"}
     assert wishes & set(fill.call_args.kwargs["fields"]) == (set() if unattended else wishes)
     assert fill.call_args.kwargs["config"] is cfg
+
+
+@pytest.mark.parametrize("markets, expected", [
+    ("Developer Tools", ["Developer Tools"]),  # a single value, not a list of its letters
+    ("Developer", []),
+    (7, []),
+])
+def test_wellfound_markets_need_an_exact_option(browser, markets, expected) -> None:
+    state, _ = _run_wellfound(browser, False, {"wellfound": {"markets": markets}}, {})
+    assert state["culture"]["picked"] == expected
+
+
+def test_wellfound_roles_need_an_exact_option(browser) -> None:
+    config = {"search": {"roles": ["Data", "Learning Engineer", "backend engineer"]}}
+    state, _ = _run_wellfound(browser, False, {}, config)
+    assert state["edit"]["picked"] == ["Backend Engineer", "Backend Engineer"]
+
+
+@pytest.mark.parametrize("skill, offered, saved_as", [
+    ("C", ["C++", "C"], "C"),
+    ("SQL", ["SQL Server", "SQL"], "SQL"),
+    ("Java", ["JavaScript"], None),
+    ("java", ["Java"], "Java"),
+    ("Java", [], None),
+])
+def test_naukri_it_skill_is_added_only_under_its_own_name(browser, skill, offered, saved_as) -> None:
+    saved = _run_naukri(browser, {}, {"experience": {"skill_years": {skill: 2}}}, offered=offered)
+    assert saved == ([f"{saved_as}|2 Years|0 Month|"] if saved_as else [])
+
+
+def test_naukri_warns_about_skipped_skill_years() -> None:
+    skills = {"SQL": 2, "Go": 1.5, "Rust": "2 years", "R": 1.0, "Perl": "FILL_ME"}
+    with patch("jobpilot.platforms.naukri.logger") as log:
+        assert list(_it_skill_years({"experience": {"skill_years": skills}})) == ["SQL"]
+        assert [c.args[1] for c in log.warning.call_args_list] == ["Go", "Rust", "R", "Perl"]
+        _it_skill_years({"experience": {"skill_years": ["SQL"]}})
+        assert "must map" in log.warning.call_args.args[0]

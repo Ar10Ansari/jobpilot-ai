@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 import main as cli
-from jobpilot.config import DEFAULT_PROJECT_ROOT, identity_problems, load_answers
+from jobpilot.config import DEFAULT_PROJECT_ROOT, identity_problems, live_blockers, load_answers
 from jobpilot.doctor import run_doctor
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 
@@ -103,3 +103,57 @@ def test_doctor_reports_missing_answers_and_example_identity(tmp_path: Path) -> 
     assert status["data/answers.yaml"] == "MISSING"
     assert status["Identity values"] == "MISSING"
     assert report["healthy"] is False
+
+
+@pytest.mark.parametrize("answers", ["", "availability: {notice_period: 30 days}\n"])
+def test_answers_without_identity_refuse_live(tmp_path: Path, answers: str) -> None:
+    _workspace(tmp_path)
+    (tmp_path / "data" / "answers.yaml").write_text(answers, encoding="utf-8")
+    problems = " ".join(live_blockers({"_project_root": str(tmp_path)}))
+    assert all(f"no {key} is set" in problems for key in ("name", "email", "phone"))
+
+
+def test_identity_may_come_from_the_profile_alone(tmp_path: Path) -> None:
+    own = {"name": MINE["full_name"], "email": MINE["email"], "phone": MINE["phone"]}
+    _workspace(tmp_path, personal={}, profile=own)
+    assert live_blockers({"_project_root": str(tmp_path)}) == []
+
+
+def test_example_employer_school_and_project_are_detected(tmp_path: Path) -> None:
+    profile = json.loads((EXAMPLES / "profile.example.json").read_text(encoding="utf-8"))
+    profile.update(name=MINE["full_name"], email=MINE["email"], phone=MINE["phone"], links=[])
+    _workspace(tmp_path, personal=MINE, profile=profile)
+    problems = " ".join(identity_problems({"_project_root": str(tmp_path)}))
+    for label in ("experience company", "education institution", "projects name", "certifications"):
+        assert label in problems
+
+
+@pytest.mark.parametrize("command", [["profiles", "--yes"], ["profiles"], ["naukri-refresh"]])
+def test_profile_editing_commands_refuse_the_example(tmp_path: Path, capsys, command) -> None:
+    cfg = _workspace(tmp_path, profile=json.loads((EXAMPLES / "profile.example.json").read_text(encoding="utf-8")))
+    with patch.multiple(cli, optimize_and_fill_profiles=_must_not_run, maybe_run_weekly_naukri_refresh=_must_not_run):
+        assert cli.main(["--config", str(cfg), *command]) == 1
+    assert f"Refusing {command[0]}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--audit-only", "--generate-only"])
+def test_profile_commands_that_edit_nothing_are_not_gated(tmp_path: Path, flag: str) -> None:
+    cfg = _workspace(tmp_path)
+    with patch.object(cli, "optimize_and_fill_profiles", return_value={}) as run:
+        assert cli.main(["--config", str(cfg), "profiles", flag]) == 0
+    run.assert_called_once()
+
+
+def test_setup_without_a_resume_says_what_to_do(tmp_path: Path, capsys) -> None:
+    cfg = _workspace(tmp_path)
+    assert cli.main(["--config", str(cfg), "setup"]) == 1
+    assert "Put your resume there" in capsys.readouterr().err
+
+
+def test_fill_me_answers_do_not_hide_profile_facts() -> None:
+    answers = {"personal": {"phone": "FILL_ME"}, "education": {"graduation_year": "FILL_ME"}}
+    profile = {"phone": "+91-98765-43210", "education": [{"degree": "B.Sc. Physics", "year": "2023"}]}
+    answerer = FormAnswerer(answers=answers, profile=profile, exclude_terms=[])
+    assert answerer._get_answer_value("personal", "phone_local") == "9876543210"
+    assert answerer._get_answer_value("personal", "country_code") == "+91"
+    assert answerer._get_answer_value("education", "graduated") == "Yes"

@@ -124,6 +124,11 @@ def is_fill_me(value: Any) -> bool:
     return text == "" or text.upper() == "FILL_ME"
 
 
+def first_filled(*values: Any) -> Any:
+    """The first value that is set and not FILL_ME (None when there is none)."""
+    return next((v for v in values if not is_fill_me(v)), None)
+
+
 def list_fill_me_keys(answers: dict[str, Any]) -> list[str]:
     """Return dotted keys in answers.yaml that are still set to FILL_ME."""
     missing: list[str] = []
@@ -141,6 +146,13 @@ def list_fill_me_keys(answers: dict[str, Any]) -> list[str]:
 _EXAMPLE_NAME = "asha verma"
 _EXAMPLE_PHONES = {"919000000000", "9000000000"}
 _EXAMPLE_MARKERS = ("asha-verma-example", "asha.example.com")
+# Fictional entries of profile.example.json: (section, field, value); no field for a plain string list.
+_EXAMPLE_ENTRIES = (
+    ("experience", "company", "sample labs"),
+    ("education", "institution", "example institute of technology"),
+    ("projects", "name", "tasknest"),
+    ("certifications", None, "example generative ai certificate"),
+)
 _EXAMPLE_EMAIL_RE = re.compile(r"@example\.(com|org|net)$", re.I)
 
 
@@ -177,6 +189,7 @@ def identity_problems(config: dict[str, Any]) -> list[str]:
         ):
             problems.append(f"answers.yaml personal.{key} is the shipped example value")
 
+    profile: dict[str, Any] = {}
     profile_path = resolve_path(cand_cfg.get("profile_path") or "data/profile.json", root)
     if profile_path.exists():
         try:
@@ -189,6 +202,17 @@ def identity_problems(config: dict[str, Any]) -> list[str]:
             text = str(value or "").strip()
             if text.upper() == "FILL_ME" or _is_example_value(kind, text):
                 problems.append(f"profile.json {key} is the shipped example value or FILL_ME")
+        for section, field, example in _EXAMPLE_ENTRIES:
+            for entry in profile.get(section) or []:
+                value = entry.get(field) if field and isinstance(entry, dict) else entry
+                if " ".join(str(value or "").split()).lower() == example:
+                    label = f"{section} {field}" if field else section
+                    problems.append(f"profile.json {label} is from the shipped example")
+
+    # A missing key is as unusable as an empty one (a present but empty one is reported above).
+    for answers_key, key in (("full_name", "name"), ("email", "email"), ("phone", "phone")):
+        if answers_key not in personal and is_fill_me(profile.get(key)):
+            problems.append(f"no {key} is set in answers.yaml or profile.json")
     return list(dict.fromkeys(problems))
 
 

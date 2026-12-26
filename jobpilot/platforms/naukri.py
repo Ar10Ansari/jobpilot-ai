@@ -76,16 +76,20 @@ class _UrlTrigger:
 def _it_skill_years(answers: dict[str, Any] | None) -> dict[str, tuple[int, str]]:
     """experience.skill_years from answers.yaml as {skill: (years, last used year or "")}.
 
-    An entry is a whole number of years, or {years: N, last_used: YYYY}. Anything else is skipped.
+    An entry is a whole number of years, or {years: N, last_used: YYYY}. Anything else is skipped with a warning.
     """
     listed = ((answers or {}).get("experience") or {}).get("skill_years")
     out: dict[str, tuple[int, str]] = {}
+    if listed and not isinstance(listed, dict):
+        logger.warning("experience.skill_years is skipped: it must map each skill to its years")
     for name, entry in (listed.items() if isinstance(listed, dict) else []):
         item = entry if isinstance(entry, dict) else {"years": entry}
         years = str(item.get("years", "")).strip()
         last_used = str(item.get("last_used") or "").strip()
         if str(name).strip() and years.isdigit() and int(years) > 0:
             out[str(name).strip()] = (int(years), last_used if re.fullmatch(r"(?:19|20)\d\d", last_used) else "")
+        else:
+            logger.warning("experience.skill_years: skipped %r (%r): years must be a whole number above 0", name, entry)
     return out
 
 
@@ -437,7 +441,8 @@ class NaukriAdapter(PlatformAdapter):
             pass
         return False
 
-    def _fill_naukri_suggester(self, page: Any, input_sel: str, value: str) -> bool:
+    def _fill_naukri_suggester(self, page: Any, input_sel: str, value: str, exact: bool = False) -> bool:
+        """Type `value` and take a suggestion. With `exact`, only one reading exactly that (any case)."""
         inp = page.locator(input_sel).last
         inp.wait_for(state="visible", timeout=5000)
         try:
@@ -449,15 +454,24 @@ class NaukriAdapter(PlatformAdapter):
         inp.fill(value)
         time.sleep(0.7)
         try:
-            opt = page.locator(
+            options = page.locator(
                 'ul[class*="Sdrop"] li:visible, [id*="sugDrp"] li:visible, .sugDrp li:visible, ul.Sbtn li:visible, .sugCont li:visible, [class*="suggest"] li:visible, div[class*="dropDown"] li:visible'
-            ).first
+            )
+            if exact:
+                for i in range(options.count()):
+                    if (options.nth(i).inner_text(timeout=700) or "").strip().casefold() == value.strip().casefold():
+                        options.nth(i).click(timeout=2000)
+                        time.sleep(0.3)
+                        return True
+                return False
+            opt = options.first
             if opt.count() > 0 and opt.is_visible(timeout=700):
                 opt.click(timeout=2000)
                 time.sleep(0.3)
                 return True
         except Exception:
-            pass
+            if exact:
+                return False
         try:
             cur_val = (inp.input_value() or "").strip()
             if cur_val and len(cur_val) < len(value.strip()) and value.strip().lower().startswith(cur_val.lower()):
@@ -781,6 +795,7 @@ class NaukriAdapter(PlatformAdapter):
                         page,
                         'input#FIELD_SUGGESTER_SKILL_SOFTWARE_NAME, input[placeholder*="Skill / Software name"]',
                         skill,
+                        exact=True,
                     )
                     if not named or not self._select_naukri_dropdown(page, "#itskills-exp-years-droopeFor", years_label):
                         self._close_modal(page)
