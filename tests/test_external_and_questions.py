@@ -299,3 +299,49 @@ def test_us_only_wordings_are_not_answered_from_india_facts():
     assert _FOREIGN_RE.search("Are you legally eligible to work for any employer in the U.S?")
     assert _FOREIGN_RE.search("Do you require sponsorship for employment visa status (e.g. H-1B)?")
     assert not _FOREIGN_RE.search("Are you based in India?")
+
+
+def test_a_company_website_button_is_clicked_as_a_hand_off_not_a_submit():
+    elements = [
+        {"idx": 0, "tag": "input", "type": "text", "label": "Search"},
+        {"idx": 1, "tag": "button", "type": "button", "label": "Apply on company website | Apply"},
+    ]
+    gemini = MagicMock()
+    gemini.generate_json.return_value = aba.BrowserAction(action="click", element_id=1)
+    page = MagicMock()
+    page.url = "https://board.example/job"
+    page.locator.return_value.first.inner_text.return_value = "AI Engineer"
+    agent = aba.AIBrowserAgent(gemini, {}, {}, max_steps=1)
+    with patch.object(aba, "_extract_elements", return_value=elements), patch.object(aba.time, "sleep"), patch.object(
+        aba, "check_page_safety"
+    ):
+        result, _ = agent.apply_on_page(page, {}, TAILORED, Path("r.pdf"), live=False)
+    assert result.status != "dry_run_ok"
+    page.locator.return_value.first.click.assert_called_once()
+    assert not agent._submit_sent
+
+
+@pytest.mark.parametrize(
+    "url,body,fields,wall",
+    [
+        ("https://ratch.ai/job/x", "AI Engineer", [], True),
+        ("https://www.hirist.com/j/x", "AI Engineer", [], True),
+        ("https://company.example/job", "Email or mobile number. Get OTP", [], True),
+        ("https://company.example/job", "Apply as a guest or log in here", [{"idx": 1, "tag": "input", "type": "text"}], False),
+        ("https://notratch.ai/job", "AI Engineer", [], False),
+    ],
+)
+def test_an_apply_button_that_only_opens_sign_in_asks_you_to_sign_in(url, body, fields, wall):
+    gemini = MagicMock()
+    gemini.generate_json.return_value = aba.BrowserAction(action="click", element_id=0)
+    page = MagicMock()
+    page.url = url
+    page.locator.return_value.first.inner_text.return_value = body
+    elements = [{"idx": 0, "tag": "button", "type": "button", "label": "Apply"}, *fields]
+    agent = aba.AIBrowserAgent(gemini, {}, {}, max_steps=6)
+    with patch.object(aba, "_extract_elements", return_value=elements), patch.object(aba.time, "sleep"), patch.object(
+        aba, "check_page_safety"
+    ):
+        result, _ = agent.apply_on_page(page, {}, TAILORED, Path("r.pdf"), live=False)
+    assert result.status in ("manual", "dry_run_ok")
+    assert ("sign in to" in result.notes) is wall, result.notes

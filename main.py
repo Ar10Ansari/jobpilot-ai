@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 from jobpilot.browser import launch_chrome_session, login_platform
-from jobpilot.config import DEFAULT_PROJECT_ROOT, get_exclude_terms, get_gemini_model, load_answers, load_config, resolve_path
+from jobpilot.config import DEFAULT_PROJECT_ROOT, get_exclude_terms, get_gemini_model, live_blockers, load_answers, load_config, resolve_path
+from jobpilot.roles import configured_roles
 from jobpilot.dashboard import run_dashboard
 from jobpilot.doctor import print_doctor_report, run_doctor
 from jobpilot.emailer import authenticate_gmail_oauth
@@ -190,7 +191,24 @@ def main(argv: list[str] | None = None) -> int:
 
     config = load_config(resolved_cfg, project_root=project_root)
     log_path = (config.get("storage") or {}).get("log_path", "data/run.log")
-    setup_logger(log_path=log_path, project_root=Path(config["_project_root"]))
+    # A schedule preview writes nothing, not even the log file.
+    if not (args.command == "schedule-task" and args.print_only):
+        setup_logger(log_path=log_path, project_root=Path(config["_project_root"]))
+
+    # Every --live path goes through here, including the daemon and the scheduled task.
+    live = getattr(args, "live", False) and not (getattr(args, "remove", False) or getattr(args, "print_only", False))
+    # These two edit live accounts without --live.
+    edits_profiles = args.command == "naukri-refresh" or (
+        args.command == "profiles" and not (args.audit_only or args.generate_only)
+    )
+    if live or edits_profiles:
+        blockers = live_blockers(config)
+        if blockers:
+            print(f"Refusing {'--live' if live else args.command}: your identity details are not set up.", file=sys.stderr)
+            for reason in blockers:
+                print(f"  - {reason}", file=sys.stderr)
+            print("Put your own values in data/answers.yaml (and check data/profile.json), then run `python main.py doctor`.", file=sys.stderr)
+            return 1
 
     if args.command == "chrome":
         launch_chrome_session(config)
@@ -213,7 +231,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "setup":
-        profile = run_setup(config)
+        try:
+            profile = run_setup(config)
+        except FileNotFoundError as exc:
+            print(f"{exc}. Put your resume there, then run `python main.py setup` again.", file=sys.stderr)
+            return 1
         print(f"Setup complete using model={get_gemini_model()}.")
         print(
             f"Parsed candidate: {profile.get('name')} | skills={len(profile.get('skills', []))} "
@@ -254,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "schedule-task":
         if args.remove:
-            print(json.dumps(remove_windows_schedule(), indent=2))
+            print(json.dumps(remove_windows_schedule(print_only=args.print_only), indent=2))
             return 0
         res = setup_windows_schedule(
             config,
@@ -271,7 +293,11 @@ def main(argv: list[str] | None = None) -> int:
             live=args.live,
             platforms=args.platform,
             respect_active_hours=not args.ignore_active_hours,
+            enforce_first_dry_run=True,
         )
+        if summary.get("blocked_first_run_live"):
+            print(f"Refusing --live: {summary.get('message')}", file=sys.stderr)
+            return 1
         print(json.dumps(summary, indent=2))
         return 1 if summary.get("halted_by_safety") else 0
 
@@ -289,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), root))
         profile = load_profile(resolve_path(cand_cfg.get("profile_path", "data/profile.json"), root))
         answers = load_answers(resolve_path(cand_cfg.get("answers_path", "data/answers.yaml"), root), root)
-        fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config))
+        fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config), roles=configured_roles(config))
         count = requeue_resolved_manual_jobs(tracker, fa, platform=args.platform)
         print(f"Re-queued {count} resolved manual job(s).")
         return 0

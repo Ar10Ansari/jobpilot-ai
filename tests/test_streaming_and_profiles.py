@@ -452,6 +452,7 @@ def test_naukri_fill_profile_updates_all_sections_without_manual_stubs(tmp_path:
             ],
             profile=profile,
             resume_path=resume_path,
+            answers={"experience": {"skill_years": {"Prisma": 1}}},
         )
 
     assert ok is True, f"Expected full Naukri profile update success, got: {msg}"

@@ -222,6 +222,9 @@ def test_dashboard_html_routes_and_healthy_doctor_integration(tmp_path: Path, mo
     db_path = tmp_path / "data" / "jobpilot.db"
     ans_path = tmp_path / "data" / "answers.yaml"
     tracker = JobTracker(db_path)
+    profile_path = tmp_path / "data" / "profile.json"  # a healthy setup has an email and a phone
+    contact = {"email": "asha@asharani.dev", "phone": "+91-98765-43210"}
+    profile_path.write_text(json.dumps({**json.loads(profile_path.read_text(encoding="utf-8")), **contact}), encoding="utf-8")
 
     jid, _ = tracker.upsert_discovered_job("linkedin", "https://linkedin.com/jobs/view/77", "GenAI Dev", "Acme", "Remote", "")
     tracker.update_status(jid, "manual", notes="FILL_ME", missing_question="What is your expected CTC?")

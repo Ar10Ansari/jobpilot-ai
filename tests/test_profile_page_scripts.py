@@ -136,3 +136,27 @@ def test_resume_script_reads_internshalas_hidden_fields(page):
     job = got["experience"][0]
     assert (job["designation"], job["organization"], job["start"], job["ongoing"]) == ("Freelancer", "Self-employed", "2024-04-01", True)
     assert got["projects"][0]["title"] == "Roomly" and got["links"] == {"github": "https://github.com/asha", "portfolio": ""}
+
+
+COOKIE_BUTTONS = "<button id=accept>Accept all</button><button id=reject>Reject all</button>"
+
+
+def test_cookie_banner_is_only_ever_declined(page):
+    page.set_content(LOG + f"<div class=cookie-banner>We use cookies. {COOKIE_BUTTONS}</div>")
+    assert base_mod.decline_cookie_banner(page) is True
+    assert page.evaluate("log") == ["reject"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<div class=cookie-banner>We use cookies. <button>Accept all</button><button>Manage</button></div>",
+        f"<form><div class=cookie-consent>Cookie research consent {COOKIE_BUTTONS}</div></form>",
+        f"<div class=consent>I consent to a background check {COOKIE_BUTTONS}</div>",
+        f"<div id=cookie-wrap>Cookie policy <input type=text> {COOKIE_BUTTONS}</div>",
+    ],
+)
+def test_cookie_decline_leaves_everything_else_alone(page, html):
+    page.set_content(LOG + html)
+    assert base_mod.decline_cookie_banner(page) is False
+    assert page.evaluate("log") == []

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from jobpilot.browse_bridge import action_may_have_landed
 from jobpilot.forms import FormAnswerer, ManualRequiredError, should_tick_checkbox
 from jobpilot.logger import get_logger
-from jobpilot.platforms.base import ApplyResult, TailoredContent
+from jobpilot.platforms.base import ApplyResult, TailoredContent, decline_cookie_banner
 from jobpilot.safety import CaptchaOrBlockError, check_page_safety
 from jobpilot.workflow import page_says_job_closed, page_says_you_applied
 
@@ -1326,6 +1326,7 @@ def apply_on_external_site(
                 notes=f"External site has CAPTCHA/anti-bot check ({exc.reason}): {ext_page.url}",
             )
 
+        decline_cookie_banner(ext_page)
         body = _body_text_lower(ext_page)
         if _looks_like_login_page(ext_page):
             return ApplyResult(

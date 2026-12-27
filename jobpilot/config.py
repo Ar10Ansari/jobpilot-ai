@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +124,11 @@ def is_fill_me(value: Any) -> bool:
     return text == "" or text.upper() == "FILL_ME"
 
 
+def first_filled(*values: Any) -> Any:
+    """The first value that is set and not FILL_ME (None when there is none)."""
+    return next((v for v in values if not is_fill_me(v)), None)
+
+
 def list_fill_me_keys(answers: dict[str, Any]) -> list[str]:
     """Return dotted keys in answers.yaml that are still set to FILL_ME."""
     missing: list[str] = []
@@ -133,3 +140,85 @@ def list_fill_me_keys(answers: dict[str, Any]) -> list[str]:
         elif is_fill_me(items):
             missing.append(str(section))
     return missing
+
+
+# Values the shipped examples have carried. They are fictional and must never reach a real form.
+_EXAMPLE_NAME = "asha verma"
+_EXAMPLE_PHONES = {"919000000000", "9000000000"}
+_EXAMPLE_MARKERS = ("asha-verma-example", "asha.example.com")
+# Fictional entries of profile.example.json: (section, field, value); no field for a plain string list.
+_EXAMPLE_ENTRIES = (
+    ("experience", "company", "sample labs"),
+    ("education", "institution", "example institute of technology"),
+    ("projects", "name", "tasknest"),
+    ("certifications", None, "example generative ai certificate"),
+)
+_EXAMPLE_EMAIL_RE = re.compile(r"@example\.(com|org|net)$", re.I)
+
+
+def _is_example_value(kind: str, value: str) -> bool:
+    text = " ".join(value.split()).lower()
+    if kind == "name":
+        return text == _EXAMPLE_NAME
+    if kind == "email":
+        return bool(_EXAMPLE_EMAIL_RE.search(text))
+    if kind == "phone":
+        return re.sub(r"\D", "", text) in _EXAMPLE_PHONES
+    return any(marker in text for marker in _EXAMPLE_MARKERS)
+
+
+def identity_problems(config: dict[str, Any]) -> list[str]:
+    """Identity values in answers.yaml / profile.json that are shipped examples or still FILL_ME."""
+    root = Path(config.get("_project_root", DEFAULT_PROJECT_ROOT))
+    cand_cfg = config.get("candidate") or {}
+    problems: list[str] = []
+
+    answers = load_answers(cand_cfg.get("answers_path"), root)
+    personal = answers.get("personal") or {}
+    full_name_words = str(personal.get("full_name") or "").lower().split()
+    for key, value in personal.items():
+        text = "" if value is None else str(value).strip()
+        kind = {"full_name": "name", "email": "email", "phone": "phone"}.get(key)
+        # Name, email and phone must be filled; other fields may stay FILL_ME (left for you).
+        if (kind and is_fill_me(value)) or (key in ("first_name", "last_name") and text.upper() == "FILL_ME"):
+            problems.append(f"answers.yaml personal.{key} is not filled in")
+        elif (
+            _is_example_value(kind or "url", text)
+            or (key == "first_name" and text.lower() == "asha" and "asha" not in full_name_words)
+            or (key == "last_name" and text.lower() == "verma" and "verma" not in full_name_words)
+        ):
+            problems.append(f"answers.yaml personal.{key} is the shipped example value")
+
+    profile: dict[str, Any] = {}
+    profile_path = resolve_path(cand_cfg.get("profile_path") or "data/profile.json", root)
+    if profile_path.exists():
+        try:
+            profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        except ValueError:
+            return problems + [f"{profile_path.name} is not valid JSON"]
+        fields = [(key, key, profile.get(key)) for key in ("name", "email", "phone")]
+        fields += [("links", "url", link) for link in profile.get("links") or []]
+        for key, kind, value in fields:
+            text = str(value or "").strip()
+            if text.upper() == "FILL_ME" or _is_example_value(kind, text):
+                problems.append(f"profile.json {key} is the shipped example value or FILL_ME")
+        for section, field, example in _EXAMPLE_ENTRIES:
+            for entry in profile.get(section) or []:
+                value = entry.get(field) if field and isinstance(entry, dict) else entry
+                if " ".join(str(value or "").split()).lower() == example:
+                    label = f"{section} {field}" if field else section
+                    problems.append(f"profile.json {label} is from the shipped example")
+
+    # A missing key is as unusable as an empty one (a present but empty one is reported above).
+    for answers_key, key in (("full_name", "name"), ("email", "email"), ("phone", "phone")):
+        if answers_key not in personal and is_fill_me(profile.get(key)):
+            problems.append(f"no {key} is set in answers.yaml or profile.json")
+    return list(dict.fromkeys(problems))
+
+
+def live_blockers(config: dict[str, Any]) -> list[str]:
+    """Why a --live run must not start ([] when it may)."""
+    root = Path(config.get("_project_root", DEFAULT_PROJECT_ROOT))
+    path = resolve_path((config.get("candidate") or {}).get("answers_path") or "data/answers.yaml", root)
+    missing = [] if path.exists() else [f"{path.name} is missing"]
+    return missing + identity_problems(config)

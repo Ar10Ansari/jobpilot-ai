@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from jobpilot.facts import claimed, degree_field, degree_label, graduation_year, join_words, project_live_link
-from jobpilot.config import get_exclude_terms, is_fill_me
+from jobpilot.config import first_filled, get_exclude_terms, is_fill_me
 from jobpilot.gemini_client import (
     ExcludedTermError,
     GeminiAPIError,
@@ -18,6 +18,7 @@ from jobpilot.gemini_client import (
     find_excluded_terms,
 )
 from jobpilot.logger import get_logger
+from jobpilot.matcher import uses_ai_wording
 
 logger = get_logger("forms")
 
@@ -272,7 +273,9 @@ class FormAnswerer:
         profile: dict[str, Any] | None = None,
         gemini: GeminiClient | None = None,
         exclude_terms: list[str] | None = None,
+        roles: list[str] | None = None,
     ) -> None:
+        self.roles = roles  # search.roles, for the wording of composed answers
         self.answers = answers or {}
         self.profile = profile or {}
         self.gemini = gemini
@@ -327,7 +330,7 @@ class FormAnswerer:
         gh_link = next((x for x in links if "github.com" in x.lower() and x.lower().count("/") <= 2), None)
         li_link = next((x for x in links if "linkedin.com" in x.lower()), None)
 
-        raw_phone = (self.answers.get("personal") or {}).get("phone") or self.profile.get("phone")
+        raw_phone = first_filled((self.answers.get("personal") or {}).get("phone"), self.profile.get("phone"))
         local_phone = None
         country_code = None
         if not is_fill_me(raw_phone):
@@ -342,8 +345,8 @@ class FormAnswerer:
         if str(avail_sec.get("available_immediately") or "").strip().lower() == "yes" or str(avail_sec.get("notice_period_days") or "").strip() == "0":
             serving_notice = "No"
 
-        deg0 = str(edu0.get("degree") or (self.answers.get("education") or {}).get("highest_degree") or "")
-        yr0 = str((self.answers.get("education") or {}).get("graduation_year") or edu0.get("year") or "")
+        deg0 = str(first_filled(edu0.get("degree"), (self.answers.get("education") or {}).get("highest_degree")) or "")
+        yr0 = str(first_filled((self.answers.get("education") or {}).get("graduation_year"), edu0.get("year")) or "")
         graduated_val = "Yes" if re.search(r"\b20(?:1\d|2[0-5])\b", yr0) else None
         branch_val = degree_field(deg0) or None
         plat_source = str((job_context or {}).get("platform") or "").strip() or None
@@ -795,7 +798,8 @@ class FormAnswerer:
         proj_desc = str(proj0.get("description") or "").strip()
         proj_stack = ", ".join(str(t).strip() for t in (proj0.get("tech_stack") or [])[:6] if str(t).strip())
         proj_highlights = [str(h).strip() for h in (proj0.get("highlights") or []) if str(h).strip()]
-        github_url = str(personal_ans.get("github_url") or next((f"https://{x}" if not x.startswith("http") else x for x in links if "github.com" in x.lower()), "")).strip()
+        own_github = personal_ans.get("github_url")
+        github_url = str((None if is_fill_me(own_github) else own_github) or next((f"https://{x}" if not x.startswith("http") else x for x in links if "github.com" in x.lower()), "")).strip()
         live_proj_url = project_live_link(self.profile)
         if live_proj_url and not live_proj_url.startswith("http"):
             live_proj_url = f"https://{live_proj_url}"
@@ -834,7 +838,8 @@ class FormAnswerer:
             if proj_name:
                 parts.append(f"Building and iterating on {proj_name}" + (f" ({proj_stack})" if proj_stack else ""))
             if certs:
-                parts.append(f"deepening applied Generative AI skills via {certs[0]}")
+                topic = "applied Generative AI skills" if uses_ai_wording(self.roles, title) else "my skills"
+                parts.append(f"deepening {topic} via {certs[0]}")
             ai_stack = [s for s in skills if any(t in s.lower() for t in ("rag", "langchain", "langgraph", "llm", "prompt", "python"))]
             if ai_stack:
                 parts.append(f"focusing on {', '.join(ai_stack[:5])}")
@@ -847,7 +852,8 @@ class FormAnswerer:
         if any(k in ql for k in ("joining", "earliest", "commit", "full-time", "in-office", "months")) and (
             not is_fill_me(avail_ans.get("earliest_start_date")) or not is_fill_me(avail_ans.get("notice_period"))
         ):
-            start = str(avail_ans.get("earliest_start_date") or avail_ans.get("notice_period") or "Immediate").strip()
+            saved_start = (avail_ans.get("earliest_start_date"), avail_ans.get("notice_period"))
+            start = next(str(v).strip() for v in saved_start if not is_fill_me(v))
             reloc = log_ans.get("willing_to_relocate")
             suffix = "" if is_fill_me(reloc) else f" Willing to relocate: {str(reloc).strip()}."
             return f"Earliest start date: {start}.{suffix}"
