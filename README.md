@@ -41,7 +41,7 @@ The dashboard (`python main.py dashboard`, on this computer only) shows the same
 - A job is recorded as `applied` only when the site confirms it. After a click on Submit without a confirmation it is marked not verified and is never sent a second time.
 - A site gets at most 10 applications a day; `daily_cap` can lower that, never raise it.
 - A site with `enabled: false` in `config.yaml` is never searched, read, filled or sent to, including by the profile commands. The shipped config switches Indeed off.
-- A run emails no recruiter. Follow-up emails are saved as drafts and never sent for you, and the shipped `email.daily_cap: 0` keeps recruiter email off.
+- A run emails no recruiter, whatever `email.daily_cap` says. Follow-up emails are saved as drafts and never sent for you.
 
 ## Commands that edit your profiles
 
@@ -103,8 +103,6 @@ Copy-Item examples\answers.example.yaml data\answers.yaml
 5. Open the browser with `python main.py chrome`, then sign in to each site by hand (`python main.py login indeed` or `login internshala` opens those two). The tool does not ask for or store your passwords.
 6. Check everything: `python main.py doctor`.
 
-Optional Gmail: put an OAuth client file at `data/gmail_credentials.json` and run `python main.py gmail-auth`, or set the SMTP variables in `.env`.
-
 Optional `browser.driver: browse` uses the opencode browser extension in your own Chrome; its `browse` executable is installed separately.
 
 ## Dry run first
@@ -124,7 +122,7 @@ Every `--live` command, `naukri-refresh`, and `profiles` (except with `--audit-o
 | Command | Purpose |
 |---|---|
 | `python main.py apply-url <url> [--resume file.pdf] [--live]` | One job; sent only if you approved it today |
-| `python main.py add-job <url>` | Save a job by its link; opens no browser |
+| `python main.py add-job <url> --title "..." --company "..."` | Save a job by its link; opens no browser |
 | `python main.py apply-manual [--live]` | AI browser agent fills the forms of manual jobs; never submits |
 | `python main.py retry-manual` | Re-queue jobs whose questions can now be answered |
 | `python main.py train` | Answer pending questions |

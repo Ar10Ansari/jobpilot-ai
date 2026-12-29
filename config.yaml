@@ -132,7 +132,7 @@ platforms:
     daily_cap: 10
 
 email:
-  daily_cap: 0               # recruiter emails are off; set a number to send them
+  daily_cap: 0               # no run sends recruiter email; above 0, a dry run only notes up to this many
   recruiter_cooldown_days: 30
   followup_after_days: 7
   gmail_credentials_path: "data/gmail_credentials.json"

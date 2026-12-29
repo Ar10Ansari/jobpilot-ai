@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -56,3 +57,21 @@ def test_the_list_says_when_the_apply_type_is_not_known(desk: Desk) -> None:
     # The note is not part of what you approve.
     assert ap.approve(desk.db, [unknown], NOW)
     assert desk.check(unknown) == []
+
+
+@pytest.mark.parametrize("cdp_ok", [True, False])
+def test_doctor_never_opens_a_switched_off_site(tmp_path, cdp_ok):
+    from jobpilot import doctor
+
+    config = {"_project_root": str(tmp_path), "platforms": {"indeed": {"enabled": False}, "naukri": {"enabled": False}}}
+    with patch.object(doctor, "is_cdp_ready", return_value=cdp_ok), \
+         patch.object(doctor, "ChromeCDPSession") as chrome, \
+         patch.object(doctor, "check_site_login", return_value=(False, "Signed out")) as check:
+        report = doctor.run_doctor(config)
+
+    assert not {"indeed", "naukri", "gmail"} & set(report["logins"])
+    assert not {"indeed", "naukri", "gmail"} & {c.args[1] for c in check.call_args_list}
+    assert "linkedin" in report["logins"]
+    session = chrome.return_value.__enter__.return_value
+    assert not any("indeed" in str(c) for c in session.get_or_open_tab.call_args_list)
+    assert not any("--platform indeed" in fix for fix in report["fixes"])
