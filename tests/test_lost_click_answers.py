@@ -9,13 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from jobpilot import engine
 from jobpilot.browse_bridge import BrowseError, BrowseTimeoutError
 from jobpilot.platforms.base import ApplyResult, TailoredContent
 from jobpilot.workflow import is_hard_blocked, requeue_retryable_manual_jobs
 from tests import test_workflow_lanes_e2e as lanes
+from tests.approval_helper import run_approved, say_yes
 
 LOST = "Error: click did not finish within 25 s: the browser stopped answering (the relay or extension may be restarting)"
 
@@ -33,8 +33,14 @@ class _RaisingAdapter(lanes._Adapter):
     error: Exception = _lost_click()
 
     def apply(self, page, job, tailored, form_answerer, resume_path, live=False):
+        if not live:
+            return ApplyResult(status="dry_run_ok", notes="Filled")
         type(self).calls.append((job["title"], live))
         raise type(self).error
+
+
+def _run_with_yes(cfg: dict, *, verified: bool) -> tuple[dict, MagicMock]:
+    return run_approved(cfg, lambda: _run(cfg, verified=verified))
 
 
 def _run(cfg: dict, *, verified: bool, agent: MagicMock | None = None) -> tuple[dict, MagicMock]:
@@ -53,7 +59,7 @@ def _run(cfg: dict, *, verified: bool, agent: MagicMock | None = None) -> tuple[
 def test_lost_answer_on_a_live_apply_is_checked_on_the_job_page(tmp_path: Path) -> None:
     cfg, tracker, job_id = lanes._setup(tmp_path, ask=False)
     _RaisingAdapter.error = _lost_click()
-    summary, verify = _run(cfg, verified=True)
+    summary, verify = _run_with_yes(cfg, verified=True)
     job = tracker.get_job(job_id)
     assert verify.call_count == 1
     assert job["status"] == "applied" and "job page confirms" in job["notes"]
@@ -66,7 +72,7 @@ def test_unverified_lost_answer_is_never_applied_to_again(tmp_path: Path) -> Non
     cfg["ai_browser_agent"] = {"enabled": True}  # the AI agent must not take over either
     _RaisingAdapter.error = _lost_click()
     with patch("jobpilot.engine.AIBrowserAgent") as agent_cls:
-        _run(cfg, verified=False)
+        _run_with_yes(cfg, verified=False)
         job = tracker.get_job(job_id)
         assert job["status"] == "manual" and job["lane"] == "you_apply"
         assert job["notes"].startswith("NOT verified") and "before applying again" in job["notes"]
@@ -83,7 +89,7 @@ def test_unverified_lost_answer_is_never_applied_to_again(tmp_path: Path) -> Non
 def test_an_error_before_the_click_stays_an_ordinary_apply_error(tmp_path: Path) -> None:
     cfg, tracker, job_id = lanes._setup(tmp_path, ask=False)
     _RaisingAdapter.error = _from_a_click(BrowseTimeoutError('TimeoutError: No element matches selector "#apply" (waited 5000 ms)'))
-    _, verify = _run(cfg, verified=True)
+    _, verify = _run_with_yes(cfg, verified=True)
     job = tracker.get_job(job_id)
     assert verify.call_count == 0  # nothing was clicked: nothing to verify, and never "applied"
     assert job["status"] == "manual" and "Apply error" in job["notes"] and "NOT verified" not in job["notes"]
@@ -109,6 +115,7 @@ def test_unverified_note_with_a_retry_word_is_still_not_retried(tmp_path: Path) 
 
 def test_one_site_failing_to_open_does_not_end_the_run(tmp_path: Path) -> None:
     cfg, tracker, job_id = lanes._setup(tmp_path, ask=False)
+    cfg["platforms"]["linkedin"]["enabled"] = True  # a switched-off site is never run
 
     class _Session:
         def __init__(self, plat, *a, **kw): self.plat = plat
@@ -125,7 +132,9 @@ def test_one_site_failing_to_open_does_not_end_the_run(tmp_path: Path) -> None:
          patch("jobpilot.engine.build_ats_resume", side_effect=lambda **kw: kw["fallback_resume_path"]), \
          patch("jobpilot.engine.extract_visible_recruiter_email", return_value=""), \
          patch.dict("jobpilot.engine.ADAPTERS", {"linkedin": lanes._Adapter, "naukri": lanes._Adapter}):
-        summary = engine.run_pipeline(cfg, live=True, platforms=["linkedin", "naukri"], respect_active_hours=False, gemini=MagicMock())
+        summary = run_approved(cfg, lambda: engine.run_pipeline(
+            cfg, live=True, platforms=["linkedin", "naukri"], respect_active_hours=False, gemini=MagicMock()
+        ))
 
     assert "Timeout 20000ms" in summary["platforms"]["linkedin"]["error"]
     assert summary["platforms"]["naukri"]["applied"] == 1 and tracker.get_job(job_id)["status"] == "applied"
@@ -298,13 +307,27 @@ def test_a_lost_answer_still_lets_the_receipt_page_count(tmp_path: Path, monkeyp
 
 # --- `python main.py apply <url>`: one job -----------------------------------------------------
 
-def _single_job(tmp_path: Path, error: Exception, *, verified: bool):
+URL = "https://www.linkedin.com/jobs/view/999/"
+
+
+def _approved_single_job(tmp_path: Path) -> dict:
+    """A workspace with one LinkedIn job that you said yes to."""
+    from jobpilot.tracker import JobTracker
     from tests.test_workflows_integration import _build_workspace
 
     cfg = _build_workspace(tmp_path)
+    cfg["platforms"]["linkedin"]["enabled"] = True
+    tracker = JobTracker(tmp_path / "data" / "jobpilot.db")
+    job_id, _ = tracker.upsert_discovered_job("linkedin", URL, "AI Eng", "Acme", "Remote", "Python and RAG")
+    tracker.update_match(job_id, 90, 0.0, "High", "queued")
+    tracker.update_tailored(job_id, "N", "S", "B")
+    say_yes(cfg, job_id)
+    return cfg
+
+
+def _single_job(tmp_path: Path, error: Exception, *, verified: bool):
+    cfg = _approved_single_job(tmp_path)
     cfg["ai_browser_agent"] = {"enabled": True}
-    resume = tmp_path / "custom.pdf"
-    resume.write_bytes(b"%PDF-1.4\n")
     session = MagicMock()
     session.__enter__.return_value = session
     session.get_or_open_tab.return_value = MagicMock()
@@ -320,7 +343,7 @@ def _single_job(tmp_path: Path, error: Exception, *, verified: bool):
          patch("jobpilot.platforms.linkedin.LinkedInAdapter._extract_sdui_details", return_value=("AI Eng", "Acme", "Remote", "desc")), \
          patch.dict("jobpilot.engine.ADAPTERS", {"linkedin": lambda: adapter}):
         agent_cls.return_value.apply_on_page.return_value = (ApplyResult(status="manual", notes="agent gave up"), "")
-        res = engine.run_single_job(cfg, "https://www.linkedin.com/jobs/view/999/", resume_path=resume, live=True, gemini=MagicMock())
+        res = engine.run_single_job(cfg, URL, live=True, gemini=MagicMock())
     return res, adapter, agent_cls.return_value.apply_on_page
 
 
@@ -345,15 +368,11 @@ def test_single_job_ordinary_apply_error_is_recorded_not_raised(tmp_path: Path) 
 
 
 def test_single_job_applied_without_confirmation_is_checked_on_the_job_page(tmp_path: Path) -> None:
-    from tests.test_workflows_integration import _build_workspace
-
     unproven = ApplyResult(status="applied", notes="Submitted on external site, confirmation text not detected; verify on site (u)")
     for verified, expected in ((False, "manual"), (True, "applied")):
         root = tmp_path / str(verified)
         root.mkdir()
-        cfg = _build_workspace(root)
-        resume = root / "custom.pdf"
-        resume.write_bytes(b"%PDF-1.4\n")
+        cfg = _approved_single_job(root)
         session = MagicMock()
         session.__enter__.return_value = session
         adapter = MagicMock()
@@ -366,7 +385,7 @@ def test_single_job_applied_without_confirmation_is_checked_on_the_job_page(tmp_
              patch("jobpilot.engine.verify_submission", return_value=verified) as verify, \
              patch("jobpilot.platforms.linkedin.LinkedInAdapter._extract_sdui_details", return_value=("AI Eng", "Acme", "Remote", "desc")), \
              patch.dict("jobpilot.engine.ADAPTERS", {"linkedin": lambda: adapter}):
-            res = engine.run_single_job(cfg, "https://www.linkedin.com/jobs/view/999/", resume_path=resume, live=True, gemini=MagicMock())
+            res = engine.run_single_job(cfg, URL, live=True, gemini=MagicMock())
         assert verify.call_count == 1 and res["status"] == expected
         assert ("NOT verified" in res["notes"]) is (not verified)
 

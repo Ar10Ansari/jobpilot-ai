@@ -53,7 +53,7 @@ def get_cdp_url(config: dict[str, Any] | None = None) -> str:
     return str(browser_cfg.get("cdp_url", "http://localhost:9222")).strip()
 
 
-DEFAULT_EXCLUDE_TERMS: list[str] = []  # set exclude_terms in config.yaml
+DEFAULT_EXCLUDE_TERMS = ["Initech", "Initech Services"]
 
 
 def get_exclude_terms(config: dict[str, Any] | None = None) -> list[str]:

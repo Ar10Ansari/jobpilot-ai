@@ -11,10 +11,10 @@ from jobpilot.forms import FormAnswerer, FreeTextAnswer, ManualRequiredError
 
 SAMPLE_ANSWERS = {
     "personal": {
-        "full_name": "Asha Rani Verma",
-        "email": "asha.verma@example.com",
+        "full_name": "Asha Devi Rao",
+        "email": "asha@example.com",
         "phone": "FILL_ME",
-        "city": "Jaipur",
+        "city": "Mysuru",
     },
     "experience": {
         "total_years": "0",
@@ -36,10 +36,10 @@ SAMPLE_ANSWERS = {
 }
 
 SAMPLE_PROFILE = {
-    "name": "Asha Rani Verma",
-    "location": "Jaipur, India",
+    "name": "Asha Devi Rao",
+    "location": "Mysuru, India",
     "skills": ["Python", "SQL", "Machine Learning"],
-    "education": [{"degree": "B.S. Computer Science", "institution": "University", "year": "2023"}],
+    "education": [{"degree": "B.S. Physics", "institution": "University", "year": "2022"}],
 }
 
 
@@ -89,13 +89,13 @@ def test_known_mc_with_unmatched_options_raises_manual_required() -> None:
 def test_free_text_answered_by_gemini_from_profile() -> None:
     mock_gemini = MagicMock()
     mock_gemini.generate_json.return_value = FreeTextAnswer(
-        answer="I completed my B.S. in Computer Science in 2023 and built projects using Python and SQL.",
+        answer="I completed my B.S. in Physics in 2022 and built projects using Python and SQL.",
         can_answer_from_profile=True,
         reason="",
     )
     answerer = FormAnswerer(answers=SAMPLE_ANSWERS, profile=SAMPLE_PROFILE, gemini=mock_gemini)
     ans = answerer.answer_question("Why are you interested in this AI Engineer role?")
-    assert "Computer Science" in ans
+    assert "Physics" in ans
     mock_gemini.generate_json.assert_called_once()
 
 
@@ -145,6 +145,6 @@ def test_earliest_availability_and_gemini_api_error_fallback() -> None:
 
     assert answerer.answer_question("When is your earliest avaiablity to start in a full-time role?") == "Immediate"
     fallback = answerer.answer_question("What excites you about our mission?", job_context={"company": "Acme", "title": "AI Engineer"})
-    assert "Asha Rani Verma" in fallback or "Python" in fallback
+    assert "Asha Devi Rao" in fallback or "Python" in fallback
     with pytest.raises(ManualRequiredError):
         answerer.answer_question("What is your favorite color?")

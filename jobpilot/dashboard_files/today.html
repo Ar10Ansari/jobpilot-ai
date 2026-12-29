@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block main %}
+<section aria-labelledby="h-today">
+  <h1 id="h-today">Today's list</h1>
+  {% macro build(text, main) %}
+  <form method="post" action="/today/build">{{ parts.token(csrf_token) }}<button type="submit" {% if main %}class="main"{% endif %}>{{ text }}</button></form>
+  {% endmacro %}
+  {% macro approve(items, text, main=true, title='') %}
+  <form method="post" action="/today/approve">
+    {{ parts.token(csrf_token) }}
+    <input type="hidden" name="day" value="{{ today.day }}">
+    {% for item in items %}<input type="hidden" name="job" value="{{ item.job_id }}:{{ item.fingerprint }}">{% endfor %}
+    <button type="submit" {% if main %}class="main"{% endif %} {% if title %}aria-label="{{ text }}: {{ title|clean }}"{% endif %}>{{ text }}</button>
+  </form>
+  {% endmacro %}
+  {% if not today['items'] %}
+  <div class="empty">
+    {% if today.made %}
+    <p><strong>Nothing left to approve today.</strong></p>
+    <p>The other jobs on today's list were sent, removed, or are not ready any more.</p>
+    {{ build('Look again', false) }}
+    {% else %}
+    <p><strong>There is no list for today yet.</strong></p>
+    <p>Make it to see the best jobs that are ready, with the CV, letter and answers for each. Nothing is sent.</p>
+    {{ build("Make today's list", true) }}
+    {% endif %}
+  </div>
+  {% else %}
+  <p>{{ today['items']|length }} job{{ 's' if today['items']|length != 1 }}, best first.{% if today.approved %} {{ today.approved }} approved.{% endif %}{% if today.waiting and not today.stale %} Remove the ones you do not want. Approving sends nothing.{% endif %}</p>
+  {% if today.notice %}<p class="warn">{{ today.notice }}</p>{% endif %}
+  {% if today.stale %}
+  <div class="actions">
+    <p class="warn">{{ today.stale }} job{{ 's' if today.stale != 1 }} changed: the CV, letter, answers, place or your profile. Update the list, then read {{ 'them' if today.stale != 1 else 'it' }} again.</p>
+    {{ build('Update the list', true) }}
+  </div>
+  {% elif today.waiting %}
+  <div class="actions">
+    {% if today.plain %}{{ approve(today.plain, 'Approve this 1 job' if today.waiting|length == 1 else 'Approve all ' ~ today.plain|length ~ ' without warnings' if today.warned else 'Approve all ' ~ today.plain|length ~ ' jobs') }}{% endif %}
+    {{ build('Update the list', false) }}
+  </div>
+  {% if today.warned %}<p class="warn">{{ today.warned|length }} job{{ 's have' if today.warned|length != 1 else ' has' }} warnings and {{ 'are' if today.warned|length != 1 else 'is' }} left out{% if today.plain %} of that button{% endif %}. Read the warnings below, then approve each one by itself.</p>{% endif %}
+  {% else %}
+  <div class="actions">
+    <p class="good">All jobs on this list are approved for today. Nothing was sent. The next real run may send them.</p>
+    {{ build('Update the list', false) }}
+  </div>
+  {% endif %}
+  <ol class="cards">
+    {% for item in today['items'] %}
+    <li class="card">
+      <div class="split">
+        <div>{{ parts.job_head(item) }}</div>
+        <div class="row side">
+          <span class="tag {{ item.state }}">{{ {'approved': 'Approved', 'shown': 'Waiting for your yes', 'stale': 'Changed, look again'}[item.state] }}</span>
+          <form method="post" action="/today/remove">
+            {{ parts.token(csrf_token) }}
+            <input type="hidden" name="job_id" value="{{ item.job_id }}">
+            <button type="submit" aria-label="Remove {{ item.title|clean }} from today's list">Remove</button>
+          </form>
+        </div>
+      </div>
+      {% if item.changed and item.state == 'shown' %}<p class="warn">Its CV, letter, answers, place or your profile changed after an earlier list today.</p>{% endif %}
+      {% if item.warnings %}
+      <div class="warn">
+        <p><strong>Read before you say yes</strong></p>
+        <ul class="dots">{% for line in item.warnings %}<li class="long">{{ line|clean }}</li>{% endfor %}</ul>
+      </div>
+      {% endif %}
+      <dl>
+        <dt>CV</dt>
+        <dd>{% if item.has_cv %}<a href="/today/{{ item.job_id }}/cv" target="_blank" rel="noopener">{{ item.cv_name|clean|capfirst }}</a>{% elif item.site_cv %}{{ item.cv_name|clean|capfirst }}{% else %}The file cannot be shown. Do not approve this job yet.{% endif %}{% if item.cv_note %}<p class="warn">{{ item.cv_note }}</p>{% endif %}</dd>
+        <dt>Letter</dt>
+        <dd>{% if item.letter %}<details open><summary>The whole letter</summary><p class="text">{{ item.letter|clean }}</p></details>{% else %}None{% endif %}</dd>
+        <dt>Answers</dt>
+        <dd>{% if item.answers %}<details open><summary>{{ item.answers|length }} written for this job</summary>
+          <dl class="answers">{% for qa in item.answers %}<dt>{{ qa.question|clean }}</dt><dd class="text">{{ qa.answer|clean }}</dd>{% endfor %}</dl></details>{% endif %}
+          <a href="#saved-answers">Your saved answers</a></dd>
+      </dl>
+      {% if item.warnings and item.state == 'shown' and not today.stale %}{{ approve([item], 'Approve this job despite the warnings', false, item.title) }}{% endif %}
+      {{ parts.by_hand(item.job_id, item.title, csrf_token, today_date, 'I applied by hand', 'tab', 'today') }}
+    </li>
+    {% endfor %}
+  </ol>
+  <details class="panel" id="saved-answers"><summary>Your saved answers, used on every form ({{ today.saved_answers|length }})</summary>
+    <p class="quiet">Your yes covers these and your profile too. If one changes, the jobs need a new yes.</p>
+    <dl class="answers">{% for name, value in today.saved_answers %}<dt>{{ name|clean }}</dt><dd class="text">{{ value|clean or 'Not filled in' }}</dd>{% endfor %}</dl>
+  </details>
+  <p class="quiet">The job pages were not opened to make this list, so a job may have closed since.{% if today.removed %} You removed {{ today.removed }} today.{% endif %}</p>
+  {% endif %}
+</section>
+
+<section aria-labelledby="h-progress">
+  <h2 id="h-progress">Sent today</h2>
+  <ul class="sites">
+    {% for s in progress %}
+    <li>
+      <strong>{{ s.name }}</strong>
+      {% if s.off %}<span class="quiet">Switched off</span>
+      {% else %}
+      <span class="meter" aria-hidden="true">{% for box in s.boxes %}<i class="{{ box }}"></i>{% endfor %}</span>
+      <span>{{ s.confirmed }} confirmed, {{ s.unverified }} unverified, out of {{ s.limit }}</span>
+      {% if s.stopped %}<span class="warn">Stopped for today: {{ s.stopped|clean }}</span>{% endif %}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="quiet">Confirmed means the site said so. Unverified means Submit was clicked without proof; it uses a place too.</p>
+</section>
+
+<section aria-labelledby="h-needs">
+  <h2 id="h-needs">Needs you</h2>
+  {% if not waiting_count and not by_kind.held %}
+  <p class="empty">Nothing is waiting for you.</p>
+  {% else %}
+  <p>{{ waiting_count }} job{{ 's wait' if waiting_count != 1 else ' waits' }} for you. Open a group to see its best matches.</p>
+  {% for key, jobs in by_kind.items() if jobs %}
+  <details class="panel" {% if loop.first %}open{% endif %}>
+    <summary>{{ kinds[key][0] }} <span class="n">{{ jobs|length }}</span></summary>
+    <p>{{ kinds[key][1] }}</p>
+    <ul class="cards">
+      {% for job in top[key] %}{{ parts.needs_card(job, csrf_token, max_attempts, kinds, today_date, key) }}{% endfor %}
+    </ul>
+    {% if jobs|length > top[key]|length %}<p><a href="/?tab=manual&amp;kind={{ key }}">See all {{ jobs|length }}</a></p>{% endif %}
+  </details>
+  {% endfor %}
+  {% endif %}
+</section>
+
+<section aria-labelledby="h-results">
+  <h2 id="h-results">Results</h2>
+  {% if not results.sites %}
+  <p class="empty">No application was sent yet. Replies by site and job type will show here.</p>
+  {% else %}
+  {% if not results.replies %}<p>No reply is recorded yet, so it is too early to say what works.</p>{% endif %}
+  {% for title, lines in [('By job type', results.types), ('By site', results.sites)] %}
+  <h3>{{ title }}</h3>
+  <table class="stack numbers">
+    <caption class="hide">Results {{ title|lower }}</caption>
+    <thead><tr><th scope="col">{{ 'Job type' if loop.first else 'Site' }}</th><th scope="col">Confirmed</th><th scope="col">Good reply</th><th scope="col">Turned down</th><th scope="col">No reply</th><th scope="col">Waiting</th><th scope="col">Unverified</th></tr></thead>
+    <tbody>
+      {% for r in lines %}
+      <tr><th scope="row">{{ r.name|clean }}</th><td data-label="Confirmed">{{ r.sent }}</td><td data-label="Good reply">{{ r.reply }}</td><td data-label="Turned down">{{ r.rejected }}</td><td data-label="No reply">{{ r.silent }}</td><td data-label="Waiting">{{ r.waiting }}</td><td data-label="Unverified" class="quiet">{{ r.unverified }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endfor %}
+  <p class="quiet">No reply means {{ results.days }} days of silence after a confirmed application. Unverified ones may never have arrived, so they are kept apart.</p>
+  {% endif %}
+</section>
+
+<section aria-labelledby="h-agents">
+  <h2 id="h-agents">Agents</h2>
+  {% if agents.seen %}
+  <ul class="cards">
+    {% for a in agents.seen %}
+    <li class="card">
+      <h3>{{ a.name }}</h3>
+      <p class="quiet">Last: {{ a.when }}</p>
+      <p>{{ a.did|clean }}</p>
+      {% if a.stuck %}<p><strong>Where it got stuck</strong></p><ul>{% for line in a.stuck %}<li class="long">{{ line|clean }}</li>{% endfor %}</ul>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">No agent has left a record yet. After the first run you will see here what it did and where it got stuck.</p>
+  {% endif %}
+  {% if agents.silent %}<p class="quiet">No record of what these did: {{ agents.silent|join(', ') }}.</p>{% endif %}
+</section>
+
+<section aria-labelledby="h-replies">
+  <h2 id="h-replies">Replies and deadlines</h2>
+  <p class="empty">Not connected yet.</p>
+</section>
+
+<section aria-labelledby="h-jobs">
+  <h2 id="h-jobs">Newest jobs</h2>
+  {% if jobs %}
+  {{ parts.job_table(jobs, status_names, unproven, 'Newest jobs') }}
+  <p><a href="/?tab=jobs">See all {{ total }} jobs, with filters and skip reasons</a></p>
+  {% else %}
+  <p class="empty">No jobs are saved yet. They show here after the first search.</p>
+  {% endif %}
+</section>
+{% endblock %}

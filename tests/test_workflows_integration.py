@@ -21,6 +21,8 @@ from jobpilot.profile_optimizer import audit_and_generate_profile_copy
 from jobpilot.resume_parser import compute_file_sha256
 from jobpilot.tailor import TailoredContent, draft_followup_email
 from jobpilot.tracker import JobTracker
+from tests.approval_helper import run_approved
+from tests.test_dashboard import Browser
 
 
 def _build_workspace(tmp_path: Path, daily_cap: int = 2) -> dict:
@@ -31,27 +33,27 @@ def _build_workspace(tmp_path: Path, daily_cap: int = 2) -> dict:
     (data_dir / "profile.json").write_text(
         json.dumps(
             {
-                "name": "Asha Rani Verma",
-                "location": "Jaipur, India",
-                "links": ["github.com/asha-example", "roomly.example.app"],
-                "summary": "AI Engineer building RAG, LangChain, and LangGraph apps and Roomly.",
+                "name": "Asha Devi Rao",
+                "location": "Mysuru, India",
+                "links": ["github.com/asharao", "nestaro.vercel.app"],
+                "summary": "AI Engineer building RAG, LangChain, and LangGraph apps and Nestaro.",
                 "skills": ["Python", "SQL", "LangChain", "LangGraph", "RAG", "React", "NestJS"],
                 "projects": [
                     {
-                        "name": "Roomly",
+                        "name": "Nestaro",
                         "tech_stack": ["React", "NestJS", "PostgreSQL"],
-                        "highlights": ["Built 12-model PostgreSQL schema and 5-dimension matching engine."],
+                        "highlights": ["Built 12-table PostgreSQL schema and rule-based matching engine."],
                     }
                 ],
-                "education": [{"degree": "B.S. Computer Science", "institution": "ESU", "year": "2023"}],
-                "certifications": ["Applied Machine Learning with Generative AI, Example Academy, Feb 2025 – Jan 2026."],
+                "education": [{"degree": "B.S. Physics", "institution": "ESU", "year": "2022"}],
+                "certifications": ["Applied Data Analysis, Example Academy, Aug 2025 – Jul 2026."],
                 "_resume_sha256": compute_file_sha256(resume),
             }
         ),
         encoding="utf-8",
     )
     (data_dir / "answers.yaml").write_text(
-        "personal:\n  city: Jaipur\nexperience:\n  total_years: '0'\navailability:\n  earliest_start_date: Immediate\nlogistics:\n  willing_to_relocate: Yes\n",
+        "personal:\n  city: Mysuru\nexperience:\n  total_years: '0'\navailability:\n  earliest_start_date: Immediate\nlogistics:\n  willing_to_relocate: Yes\n",
         encoding="utf-8",
     )
     return {
@@ -101,24 +103,29 @@ def test_engine_skips_manual_and_keeps_consuming_queue_until_daily_cap_without_w
 
     fake_adapter = MagicMock()
     fake_adapter.discover.return_value = []
-    fake_adapter.apply.side_effect = [
-        ApplyResult(status="manual", notes="External Workday"),
-        ApplyResult(status="applied", notes="Submitted 2"),
-        ApplyResult(status="applied", notes="Submitted 3"),
-    ]
+    fake_adapter.apply.side_effect = lambda job, live, **_: (
+        ApplyResult(status="dry_run_ok", notes="Filled") if not live
+        else ApplyResult(status="manual", notes="External Workday") if job["id"] == j1
+        else ApplyResult(status="applied", notes="Submitted")
+    )
 
     with patch("jobpilot.engine.BrowserSession", FakeSession), \
          patch("jobpilot.engine.random_delay") as mock_delay, \
          patch("jobpilot.engine.time.sleep") as mock_short_sleep, \
          patch.dict("jobpilot.engine.ADAPTERS", {"naukri": lambda: fake_adapter}):
-        summary = run_pipeline(cfg, live=True, platforms=["naukri"], respect_active_hours=False, gemini=mock_gemini)
+        def run():
+            return run_pipeline(cfg, live=True, platforms=["naukri"], respect_active_hours=False, gemini=mock_gemini)
+
+        run_approved(cfg, run)  # two places, so the list holds the two best jobs
+        assert tracker.get_job(j2)["status"] == "applied"
+        summary = run_approved(cfg, run)  # the manual one used no place: the next job may be sent
 
     nk = summary["platforms"]["naukri"]
-    assert nk["manual"] == 1
-    assert nk["applied"] == 2
+    assert tracker.get_job(j1)["status"] == "manual"
+    assert nk["applied"] == 1
     assert tracker.get_job(j3)["status"] == "applied"
     # Full anti-ban delay ONLY after real submission (not wasted on manual)
-    assert mock_delay.call_count == 1
+    assert mock_delay.call_count == 2
 
 
 def test_engine_enforces_in_batch_company_cooldown_and_survives_email_error(tmp_path: Path) -> None:
@@ -141,13 +148,17 @@ def test_engine_enforces_in_batch_company_cooldown_and_survives_email_error(tmp_
 
     fake_adapter = MagicMock()
     fake_adapter.discover.return_value = []
-    fake_adapter.apply.return_value = ApplyResult(status="applied", notes="Applied")
+    fake_adapter.apply.side_effect = lambda live, **_: ApplyResult(
+        status="applied" if live else "dry_run_ok", notes="Applied" if live else "Filled"
+    )
 
     with patch("jobpilot.engine.BrowserSession", FakeSession), \
          patch("jobpilot.engine.random_delay"), \
          patch("jobpilot.engine.dispatch_recruiter_email", side_effect=RuntimeError("Gmail tab timeout")), \
          patch.dict("jobpilot.engine.ADAPTERS", {"naukri": lambda: fake_adapter}):
-        summary = run_pipeline(cfg, live=True, platforms=["naukri"], respect_active_hours=False, gemini=mock_gemini)
+        summary = run_approved(cfg, lambda: run_pipeline(
+            cfg, live=True, platforms=["naukri"], respect_active_hours=False, gemini=mock_gemini
+        ))
 
     # First applied (even though email threw), second skipped in-batch by 30-day company cooldown
     assert summary["platforms"]["naukri"]["applied"] == 1
@@ -164,8 +175,9 @@ def test_requeue_resolved_manual_jobs_and_followup_gemini_fallback(tmp_path: Pat
     cfg = _build_workspace(tmp_path)
     tracker = JobTracker(tmp_path / "data" / "jobpilot.db")
 
-    # Job 1: manual with a now-answerable building/learning question (Gemini unavailable fallback)
-    j1, _ = tracker.upsert_discovered_job("wellfound", "https://wellfound.com/jobs/295", "Full Stack Engineer", "Umbrella Labs", "Remote", "")
+    # Job 1: open-ended question with no saved answer. Only a written answer could fill it,
+    # so it must stay manual for review rather than requeue by itself.
+    j1, _ = tracker.upsert_discovered_job("wellfound", "https://wellfound.com/jobs/295", "Full Stack Engineer", "Sample Labs", "Remote", "")
     tracker.update_status(j1, "manual", notes="Previously unanswerable", missing_question="What are you building or learning right now that no one asked you to?")
 
     # Job 2: manual due to external Workday ATS (no missing_question) -> stays manual
@@ -177,10 +189,10 @@ def test_requeue_resolved_manual_jobs_and_followup_gemini_fallback(tmp_path: Pat
 
     fa = FormAnswerer(load_answers(tmp_path / "data" / "answers.yaml", tmp_path), load_profile(tmp_path / "data" / "profile.json"), gemini=mock_gemini)
     requeued = requeue_resolved_manual_jobs(tracker, fa)
-    # Policy: only a saved or deterministic answer may re-queue a job, never an AI one.
     assert requeued == 0
     assert tracker.get_job(j1)["status"] == "manual"
     assert tracker.get_job(j2)["status"] == "manual"
+    mock_gemini.generate_json.assert_not_called()
 
     # Followup draft fallback on GeminiAPIError
     fu = draft_followup_email(
@@ -198,11 +210,11 @@ def test_profile_audit_fallback_and_wellfound_audit_in_markdown(tmp_path: Path) 
 
     report = audit_and_generate_profile_copy(
         profile={
-            "name": "Asha Rani Verma",
+            "name": "Asha Devi Rao",
             "summary": "AI Engineer building RAG, LangChain, and LangGraph apps.",
             "skills": ["Python", "LangChain", "LangGraph", "RAG", "React", "NestJS"],
-            "projects": [{"name": "Roomly", "tech_stack": ["React", "NestJS", "PostgreSQL"]}],
-            "certifications": ["Applied Machine Learning with Generative AI, Example Academy, Feb 2025 – Jan 2026."],
+            "projects": [{"name": "Nestaro", "tech_stack": ["React", "NestJS", "PostgreSQL"]}],
+            "certifications": ["Applied Data Analysis, Example Academy, Aug 2025 – Jul 2026."],
         },
         current_linkedin={"headline": "ML Engineer at Initech Services"},
         current_naukri={"headline": "Data Analyst"},
@@ -212,7 +224,7 @@ def test_profile_audit_fallback_and_wellfound_audit_in_markdown(tmp_path: Path) 
         exclude_terms=["Initech", "Initech Services"],
     )
     text = out_md.read_text(encoding="utf-8")
-    assert "Roomly" in text
+    assert "Nestaro" in text
     assert report.recommended_copy.wellfound_bio
     assert any("Initech" in x for x in report.linkedin_unsupported_by_resume)
 
@@ -232,6 +244,7 @@ def test_dashboard_html_routes_and_healthy_doctor_integration(tmp_path: Path, mo
     tracker.save_followup_draft(eid, "Follow-up", "Polite note")
 
     app = create_app(db_path=db_path, answers_path=ans_path, project_root=tmp_path)
+    app.test_client_class = Browser
     client = app.test_client()
 
     # HTML form submission for manual answer
@@ -272,10 +285,10 @@ def test_cli_workflows_status_and_retry_manual(tmp_path: Path, capsys) -> None:
     resume = data_dir / "resume.pdf"
     resume.write_bytes(b"%PDF-1.4\n%test\n")
     (data_dir / "profile.json").write_text(
-        json.dumps({"name": "Asha Rani Verma", "skills": ["Python"], "projects": [{"name": "Roomly", "tech_stack": ["React"], "highlights": ["Live marketplace"]}], "_resume_sha256": compute_file_sha256(resume)}),
+        json.dumps({"name": "Asha Devi Rao", "skills": ["Python"], "projects": [{"name": "Nestaro", "tech_stack": ["React"], "highlights": ["Live marketplace"]}], "_resume_sha256": compute_file_sha256(resume)}),
         encoding="utf-8",
     )
-    (data_dir / "answers.yaml").write_text("personal:\n  city: Jaipur\n", encoding="utf-8")
+    (data_dir / "answers.yaml").write_text("personal:\n  city: Mysuru\n", encoding="utf-8")
 
     import yaml
     cfg = _build_workspace(tmp_path)

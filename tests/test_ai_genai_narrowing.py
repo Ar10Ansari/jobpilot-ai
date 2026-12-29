@@ -133,7 +133,7 @@ def test_matcher_prompt_targets_ai_genai_work() -> None:
     mock_gemini.generate_json.return_value = MatchEvaluation(
         score=91,
         years_required=0.0,
-        reason="Strong fit for RAG, LangChain, Python, and full-stack AI app Roomly.",
+        reason="Strong fit for RAG, LangChain, Python, and full-stack AI app Nestaro.",
         matched_skills=["Python", "LangChain", "RAG"],
         missing_skills=[],
     )
@@ -144,7 +144,7 @@ def test_matcher_prompt_targets_ai_genai_work() -> None:
             "location": "Remote",
             "description": "Build RAG pipelines with LangChain and Python.",
         },
-        profile={"name": "Asha Rani Verma", "skills": ["Python", "LangChain", "RAG"]},
+        profile={"name": "Asha Devi Rao", "skills": ["Python", "LangChain", "RAG"]},
         gemini=mock_gemini,
         config=cfg,
     )
@@ -169,7 +169,7 @@ def test_profile_copy_targets_ai_genai_roles(tmp_path: Path) -> None:
         )
     )
     audit_and_generate_profile_copy(
-        profile={"name": "Asha Rani Verma", "skills": ["Python", "LangChain"]},
+        profile={"name": "Asha Devi Rao", "skills": ["Python", "LangChain"]},
         current_linkedin={},
         current_naukri={},
         output_md_path=out_md,
@@ -286,7 +286,7 @@ def test_wellfound_disabled_textarea_returns_manual(tmp_path: Path) -> None:
     wf_dialog.locator.side_effect = dialog_loc
 
     wf_page = MagicMock()
-    wf_page.url = "https://wellfound.com/jobs/9000011-founding-ai-engineer"
+    wf_page.url = "https://wellfound.com/jobs/3894511-founding-ai-engineer"
     wf_page.title.return_value = "Founding AI Engineer"
 
     def wf_loc(sel: str):
@@ -304,7 +304,7 @@ def test_wellfound_disabled_textarea_returns_manual(tmp_path: Path) -> None:
 
     res = WellfoundAdapter().apply(
         wf_page,
-        {"url": wf_page.url, "title": "Founding AI Engineer", "company": "Northwind Technologies"},
+        {"url": wf_page.url, "title": "Founding AI Engineer", "company": "Sample Technologies"},
         TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body"),
         FormAnswerer({}, {}, MagicMock()),
         tmp_path / "r.pdf",

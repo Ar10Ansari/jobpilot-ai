@@ -100,8 +100,8 @@ class _FakeExternalPage:
 
 def _make_answerer() -> FormAnswerer:
     return FormAnswerer(
-        answers={"personal": {"email": "asha@example.com"}},
-        profile={"name": "Asha Rani Verma"},
+        answers={"personal": {"email": "asha.rao@example.com"}},
+        profile={"name": "Asha Devi Rao"},
         gemini=None,
     )
 
@@ -183,7 +183,7 @@ def test_external_apply_submits_direct_form(tmp_path: Path):
     )
     assert res.status == "applied"
     assert ext_page._file_loc.uploaded_files == [str(resume)]
-    assert ext_page._email_loc.filled_values == ["asha@example.com"]
+    assert ext_page._email_loc.filled_values == ["asha.rao@example.com"]
     assert ext_page.closed is True
 
 

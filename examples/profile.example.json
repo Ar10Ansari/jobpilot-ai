@@ -8,7 +8,7 @@
     "github.com/asha-verma-example",
     "asha.example.com"
   ],
-  "summary": "Computer science graduate building small LLM applications with Python. Interested in retrieval-augmented generation.",
+  "summary": "Physics graduate building small LLM applications with Python. Interested in retrieval-augmented generation.",
   "skills": ["Python", "LangChain", "RAG", "Prompt Engineering", "SQL", "PostgreSQL", "React", "REST APIs"],
   "projects": [
     {
@@ -23,7 +23,7 @@
   ],
   "education": [
     {
-      "degree": "B.Sc. Computer Science",
+      "degree": "B.Sc. Physics",
       "institution": "Example Institute of Technology",
       "year": "2025",
       "details": ""

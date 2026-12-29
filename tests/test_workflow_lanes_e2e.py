@@ -10,6 +10,7 @@ from jobpilot.engine import run_pipeline
 from jobpilot.forms import FreeTextAnswer
 from jobpilot.platforms.base import ApplyResult, TailoredContent
 from jobpilot.tracker import JobTracker
+from tests.approval_helper import run_approved, say_yes
 from tests.test_workflows_integration import _build_workspace
 
 QUESTION = "Describe a project you are proud of"
@@ -58,7 +59,7 @@ def _setup(tmp_path: Path, *, ask: bool, status: str = "applied", notes: str = "
 
 def _run(cfg: dict) -> dict:
     tailored = TailoredContent(cover_note="Note", email_subject="S", email_body="B")
-    answer = FreeTextAnswer(answer="I built Roomly.", can_answer_from_profile=True)
+    answer = FreeTextAnswer(answer="I built Nestaro.", can_answer_from_profile=True)
     with patch("jobpilot.engine.BrowserSession", _Session), \
          patch("jobpilot.engine.random_delay"), \
          patch("jobpilot.engine.tailor_for_job", return_value=tailored), \
@@ -69,12 +70,12 @@ def _run(cfg: dict) -> dict:
         return run_pipeline(cfg, live=True, platforms=["naukri"], respect_active_hours=False, gemini=MagicMock())
 
 
-def test_auto_lane_submits_when_no_ai_answer_is_needed(tmp_path: Path) -> None:
+def test_an_approved_job_without_ai_answers_is_submitted(tmp_path: Path) -> None:
     cfg, tracker, job_id = _setup(tmp_path, ask=False)
-    summary = _run(cfg)
+    summary = run_approved(cfg, lambda: _run(cfg))
     job = tracker.get_job(job_id)
-    assert job["status"] == "applied" and job["lane"] == "auto" and job["attempts"] == 1
-    assert _Adapter.calls == [("AI Eng 1", True)]
+    assert job["status"] == "applied" and job["lane"] == "auto"
+    assert _Adapter.calls == [("AI Eng 1", False), ("AI Eng 1", True)]  # filled for you to see, then sent
     assert summary["platforms"]["naukri"]["applied"] == 1
 
 
@@ -84,9 +85,9 @@ def test_review_lane_holds_ai_answers_then_submits_after_approval(tmp_path: Path
     summary = _run(cfg)
     job = tracker.get_job(job_id)
     assert job["status"] == "review" and job["lane"] == "review" and job["approved"] == 0
-    assert json.loads(job["review_answers"]) == [{"question": QUESTION, "answer": "I built Roomly."}]
-    # First a live attempt that refuses to write the AI answer, then a dry fill. Never a live submit.
-    assert _Adapter.calls == [("AI Eng 1", True), ("AI Eng 1", False)]
+    assert json.loads(job["review_answers"]) == [{"question": QUESTION, "answer": "I built Nestaro."}]
+    # The form is only filled. Never a live submit without your yes.
+    assert _Adapter.calls == [("AI Eng 1", False)]
     assert summary["platforms"]["naukri"]["review"] == 1
     assert summary["platforms"]["naukri"]["applied"] == 0
     assert "Waiting For Your Approval" in (tmp_path / "data" / "daily_summary.md").read_text(encoding="utf-8")
@@ -96,19 +97,23 @@ def test_review_lane_holds_ai_answers_then_submits_after_approval(tmp_path: Path
     _run(cfg)
     assert _Adapter.calls == []
 
-    assert tracker.approve_jobs([job_id]) == 1
+    say_yes(cfg, job_id)
     _run(cfg)
     job = tracker.get_job(job_id)
     assert job["status"] == "applied" and job["lane"] == "review"
     assert _Adapter.calls == [("AI Eng 1", True)]
 
 
-def test_review_lane_off_keeps_legacy_direct_submit(tmp_path: Path) -> None:
+def test_with_the_review_lane_off_an_unseen_ai_answer_still_stops_the_application(tmp_path: Path) -> None:
     cfg, tracker, job_id = _setup(tmp_path, ask=True)
     cfg["workflow"] = {"review_lane": False}
     _run(cfg)
-    assert tracker.get_job(job_id)["status"] == "applied"
+    assert _Adapter.calls == [] and tracker.get_job(job_id)["cover_note"] == "Note"  # documents only
+    say_yes(cfg, job_id)
+    _run(cfg)
+    job = tracker.get_job(job_id)
     assert _Adapter.calls == [("AI Eng 1", True)]
+    assert job["status"] == "manual" and job["missing_question"] == QUESTION
 
 
 def test_jobs_asking_more_experience_are_filled_but_wait_for_review(tmp_path: Path) -> None:
@@ -125,7 +130,7 @@ def test_blocked_job_goes_to_you_apply_lane_with_a_kit(tmp_path: Path) -> None:
     cfg, tracker, job_id = _setup(
         tmp_path, ask=False, status="manual", notes="External site has CAPTCHA/anti-bot check (recaptcha)"
     )
-    _run(cfg)
+    run_approved(cfg, lambda: _run(cfg))
     job = tracker.get_job(job_id)
     assert job["status"] == "manual" and job["lane"] == "you_apply"
     kit = Path(job["kit_path"])
@@ -144,7 +149,7 @@ def test_unverified_submission_is_rechecked_on_the_job_page(tmp_path: Path) -> N
         tmp_path, ask=False, notes="Submitted on external site, confirmation text not detected; verify on site (u)"
     )
     with patch("jobpilot.engine.verify_submission", return_value=False):
-        _run(cfg)
+        run_approved(cfg, lambda: _run(cfg))
     job = tracker.get_job(job_id)
     # Not counted as applied: it goes to the apply-by-hand list for you to check.
     assert job["status"] == "manual" and job["lane"] == "you_apply"
@@ -156,7 +161,7 @@ def test_unverified_submission_counts_once_the_job_page_confirms_it(tmp_path: Pa
         tmp_path, ask=False, notes="Submitted on external site, confirmation text not detected; verify on site (u)"
     )
     with patch("jobpilot.engine.verify_submission", return_value=True):
-        _run(cfg)
+        run_approved(cfg, lambda: _run(cfg))
     job = tracker.get_job(job_id)
     assert job["status"] == "applied" and "Verified on job page" in job["notes"]
 
@@ -165,13 +170,15 @@ def test_queued_job_whose_url_demands_too_many_years_is_skipped_before_applying(
     """Jobs scored before the URL-range fix (years_required=0) must still be stopped at apply time."""
     cfg, tracker, fresher_id = _setup(tmp_path, ask=False)
     cfg["matching"]["review_max_years_experience"] = 2
-    senior_url = "https://www.naukri.com/job-listings-genai-engineer-acme-bengaluru-5-to-10-years-020426000721"
+    senior_url = "https://www.naukri.com/job-listings-genai-engineer-acme-bengaluru-5-to-10-years-900000000105"
     senior_id, _ = tracker.upsert_discovered_job("naukri", senior_url, "GenAI Engineer", "Acme", "India", "Python")
     tracker.update_match(senior_id, 95, 0.0, "High", "queued")
-    two_url = "https://www.naukri.com/job-listings-ai-engineer-beta-nagpur-2-to-5-years-020426000722"
+    two_url = "https://www.naukri.com/job-listings-ai-engineer-beta-nagpur-2-to-5-years-020426508722"
     two_id, _ = tracker.upsert_discovered_job("naukri", two_url, "AI Engineer", "Beta", "India", "Python")
     tracker.update_match(two_id, 92, 0.0, "High", "queued")
 
+    _run(cfg)
+    say_yes(cfg, fresher_id)
     _run(cfg)
 
     senior = tracker.get_job(senior_id)
@@ -188,10 +195,12 @@ def test_over_experience_job_waits_for_approval_even_with_the_review_lane_off(tm
     cfg, tracker, fresher_id = _setup(tmp_path, ask=False)
     cfg.setdefault("workflow", {})["review_lane"] = False
     cfg["matching"]["review_max_years_experience"] = 2
-    two_url = "https://www.naukri.com/job-listings-ai-engineer-beta-nagpur-2-to-5-years-020426000722"
+    two_url = "https://www.naukri.com/job-listings-ai-engineer-beta-nagpur-2-to-5-years-020426508722"
     two_id, _ = tracker.upsert_discovered_job("naukri", two_url, "AI Engineer", "Beta", "India", "Python")
     tracker.update_match(two_id, 92, 0.0, "High", "queued")
 
+    _run(cfg)
+    say_yes(cfg, fresher_id)
     _run(cfg)
 
     assert tracker.get_job(two_id)["status"] == "review"

@@ -22,8 +22,8 @@ from jobpilot.tracker import JobTracker
 def test_config_has_exclude_terms_and_profile_clean() -> None:
     cfg = load_config()
     terms = cfg.get("exclude_terms") or []
-    assert isinstance(terms, list)
-    assert find_excluded_terms("Intern at Initech Services", ["Initech", "Initech Services"])
+    assert "Initech" in terms
+    assert "Initech Services" in terms
 
     profile_path = Path(cfg["_project_root"]) / "data" / "profile.json"
     if profile_path.exists():
@@ -39,7 +39,7 @@ def test_gemini_client_retries_once_then_discards_on_persistent_exclude_term(mon
         # Case 1: Retry succeeds when second output is clean
         mock_inst.models.generate_content.side_effect = [
             SimpleNamespace(parsed=None, text="Worked at Initech Services on ML."),
-            SimpleNamespace(parsed=None, text="Built Roomly with React and NestJS."),
+            SimpleNamespace(parsed=None, text="Built Nestaro with React and NestJS."),
         ]
         client = GeminiClient(exclude_terms=["Initech", "Initech Services"])
         out = client.generate_text("Write bio")
@@ -60,13 +60,13 @@ def test_gemini_client_retries_once_then_discards_on_persistent_exclude_term(mon
 
 def test_tailor_cover_note_and_email_block_excluded_terms() -> None:
     job = {"title": "AI Engineer", "company": "Co", "location": "Remote", "description": "GenAI"}
-    profile = {"name": "Asha Rani Verma", "skills": ["Python"]}
+    profile = {"name": "Asha Devi Rao", "skills": ["Python"]}
 
     # Retry succeeds
     mock_ok = MagicMock()
     mock_ok.generate_json.side_effect = [
         TailoredContent(cover_note="Built projects at Initech.", email_subject="App", email_body="Hi"),
-        TailoredContent(cover_note="Built Roomly using Python.", email_subject="App", email_body="Hello"),
+        TailoredContent(cover_note="Built Nestaro using Python.", email_subject="App", email_body="Hello"),
     ]
     res = tailor_for_job(job, profile, gemini=mock_ok, exclude_terms=["Initech", "Initech Services"])
     assert find_excluded_terms(res, ["Initech", "Initech Services"]) == []
@@ -88,7 +88,7 @@ def test_forms_answer_discards_excluded_term() -> None:
         FreeTextAnswer(answer="Worked at Initech Services", can_answer_from_profile=True),
         FreeTextAnswer(answer="Worked at initech", can_answer_from_profile=True),
     ]
-    answerer = FormAnswerer({}, {"name": "Asha Rani Verma"}, gemini=mock_gemini, exclude_terms=["Initech", "Initech Services"])
+    answerer = FormAnswerer({}, {"name": "Asha Devi Rao"}, gemini=mock_gemini, exclude_terms=["Initech", "Initech Services"])
     with pytest.raises(ManualRequiredError) as exc_info:
         answerer.answer_question("Tell us about your past internship?")
     assert "excluded term" in str(exc_info.value).lower()
@@ -106,7 +106,7 @@ def test_followup_draft_discards_excluded_term(tmp_path: Path) -> None:
         FollowupDraft(subject="Follow up", body="My work at Initech"),
     ]
     cfg = {"exclude_terms": ["Initech", "Initech Services"], "email": {"followup_after_days": 7}}
-    created = process_due_followups(tracker, {"name": "Asha Rani Verma"}, mock_gemini, cfg)
+    created = process_due_followups(tracker, {"name": "Asha Devi Rao"}, mock_gemini, cfg)
     assert created == 0
     assert tracker.list_followup_drafts() == []
 
@@ -127,7 +127,7 @@ def test_profile_copy_blocks_excluded_term(tmp_path: Path) -> None:
     ]
     with pytest.raises(ExcludedTermError):
         audit_and_generate_profile_copy(
-            profile={"name": "Asha Rani Verma"},
+            profile={"name": "Asha Devi Rao"},
             current_linkedin={},
             current_naukri={},
             output_md_path=out_md,

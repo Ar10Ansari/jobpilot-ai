@@ -1,0 +1,39 @@
+{% import "parts.html" as parts %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}Today{% endblock %} - JobPilot</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the page</a>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="/">JobPilot</a>
+      {% if tab is defined %}
+      <nav aria-label="Pages">
+        <a href="/" {% if tab == 'today' %}aria-current="page"{% endif %}>Today</a>
+        <a href="/?tab=manual" {% if tab == 'manual' %}aria-current="page"{% endif %}>Needs you <span class="n">{{ waiting_count }}</span></a>
+        <a href="/?tab=jobs" {% if tab == 'jobs' %}aria-current="page"{% endif %}>All jobs <span class="n extra">{{ total }}</span></a>
+        <a href="/?tab=followups" {% if tab == 'followups' %}aria-current="page"{% endif %}>Follow-ups <span class="n extra">{{ drafts|length }}</span></a>
+      </nav>
+      {% endif %}
+    </div>
+  </header>
+  <main id="main" class="wrap" tabindex="-1">
+    {% if notice %}
+    <div class="notice {% if notice.bad %}bad{% endif %}" role="{{ 'alert' if notice.bad else 'status' }}">
+      <p>{{ notice.text|clean }}</p>
+      {% if notice.lines %}
+      <ul>{% for line in notice.lines %}<li>{{ line|clean }}</li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% block main %}{% endblock %}
+  </main>
+</body>
+</html>

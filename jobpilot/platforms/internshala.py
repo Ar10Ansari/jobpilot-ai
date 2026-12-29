@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Iterator
 
+from jobpilot.browse_bridge import action_may_have_landed
 from jobpilot.config import get_exclude_terms
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
@@ -23,51 +24,511 @@ from jobpilot.matcher import (
 )
 from jobpilot.platforms.base import (
     ApplyResult,
+    DiscoveryBudget,
     JobPosting,
     PlatformAdapter,
     click_checked,
     evaluate_read,
 )
 from jobpilot.platforms.external_apply import apply_on_external_site
+from jobpilot.platforms.submission import confirm_submission, submission_markers, unverified
+from jobpilot.profile_facts import project_key, project_link
 from jobpilot.roles import non_ai_roles
-from jobpilot.safety import check_page_safety
+from jobpilot.safety import (
+    CaptchaOrBlockError,
+    check_page_safety,
+    find_text_captcha,
+    is_lost_tab_error,
+)
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
-from jobpilot.workflow import page_says_you_applied
+from jobpilot.workflow import _body_text, page_says_you_applied
 
 logger = get_logger("platforms.internshala")
 
 
-def build_internshala_search_urls(roles: list[str], locations: list[str], page_num: int = 1) -> list[str]:
-    """Build Internshala discovery URLs: the AI feeds for AI roles, a feed per role otherwise."""
-    urls: list[str] = []
-    suffix = f"/page-{page_num}/" if page_num > 1 else "/"
-    has_remote = any("remote" in (l or "").lower() for l in locations)
+def _internshala_page_suffix(page_num: int) -> str:
+    return f"/page-{page_num}/" if page_num > 1 else "/"
+
+
+def _internshala_feed_urls(roles: list[str], locations: list[str], page_num: int = 1) -> list[str]:
+    """Internshala's own AI and Python lists; none when no configured role is an AI role."""
     others = non_ai_roles(roles)
-    base_feeds: list[str] = []
-    if not others or len(others) < len(roles):
-        base_feeds = [
-            f"https://internshala.com/jobs/artificial-intelligence-ai-jobs{suffix}",
-            f"https://internshala.com/internships/artificial-intelligence-ai-internship{suffix}",
-            f"https://internshala.com/jobs/python-django-jobs{suffix}",
-        ]
-        if has_remote:
-            base_feeds.append(f"https://internshala.com/jobs/work-from-home-artificial-intelligence-ai-jobs{suffix}")
-    for r in others[:3]:
-        slug = re.sub(r"[^a-z0-9]+", "-", r.lower()).strip("-")
-        if slug:
-            base_feeds.append(f"https://internshala.com/jobs/{slug}-jobs{suffix}")
-            base_feeds.append(f"https://internshala.com/internships/{slug}-internship{suffix}")
-            if has_remote:
-                base_feeds.append(f"https://internshala.com/jobs/work-from-home-{slug}-jobs{suffix}")
-    for r in roles[:3]:
-        slug = re.sub(r"[^a-z0-9]+", "-", r.lower()).strip("-")
-        if slug:
-            u = f"https://internshala.com/jobs/{slug}-jobs{suffix}"
-            if u not in base_feeds:
-                base_feeds.append(u)
-    urls.extend(base_feeds)
+    if others and len(others) == len(roles):
+        return []
+    suffix = _internshala_page_suffix(page_num)
+    feeds = [
+        f"https://internshala.com/jobs/artificial-intelligence-ai-jobs{suffix}",
+        f"https://internshala.com/internships/artificial-intelligence-ai-internship{suffix}",
+        f"https://internshala.com/jobs/python-django-jobs{suffix}",
+    ]
+    if any("remote" in (l or "").lower() for l in locations):
+        feeds.append(f"https://internshala.com/jobs/work-from-home-artificial-intelligence-ai-jobs{suffix}")
+    return feeds
+
+
+def _internshala_role_urls(role: str, locations: list[str], page_num: int = 1) -> list[str]:
+    """One role's lists. A role that is not an AI role has no feed above, so it gets internships too."""
+    slug = re.sub(r"[^a-z0-9]+", "-", role.lower()).strip("-")
+    if not slug:
+        return []
+    suffix = _internshala_page_suffix(page_num)
+    urls = [f"https://internshala.com/jobs/{slug}-jobs{suffix}"]
+    if non_ai_roles([role]):
+        urls.append(f"https://internshala.com/internships/{slug}-internship{suffix}")
+        if any("remote" in (l or "").lower() for l in locations):
+            urls.append(f"https://internshala.com/jobs/work-from-home-{slug}-jobs{suffix}")
     return urls
+
+
+def build_internshala_search_urls(roles: list[str], locations: list[str], page_num: int = 1) -> list[str]:
+    """Internshala discovery addresses: the AI feeds for AI roles, then the first three roles' own lists."""
+    urls = _internshala_feed_urls(roles, locations, page_num)
+    for role in roles[:3]:
+        urls += [u for u in _internshala_role_urls(role, locations, page_num) if u not in urls]
+    return urls
+
+# --- Questions beside a text box (also used by the Indeed and Wellfound adapters) ------------
+
+# Words that only say "write here". They are not a question, wherever they stand.
+_NOT_A_QUESTION_RE = re.compile(
+    r"(?:"
+    r"(?:please )?(?:enter|type|write|add|provide|give)(?: in)?(?: (?:your|the|some|an?|any))?"
+    r"(?: (?:text|answers?|response|reply|message|description|details|something|here|below))*|"
+    r"(?:your |the )?(?:answer|response|text|message)(?: (?:here|below))?|"
+    r"(?:please )?(?:select|choose|pick)(?: (?:an?|one|your|the))?(?: (?:option|answer|value))?|"
+    r"(?:(?:additional|assessment|screening|custom|dropdown|employer|other) )?questions?(?: \d+)?(?: of \d+)?|"
+    r"optional|required|this field is required|"
+    r"(?:max(?:imum)?|min(?:imum)?)\.? ?\d+ (?:characters?|words?)|"
+    r"\d+ ?(?:/|of) ?\d+(?: (?:characters?|words?))?|"
+    r"\d+ (?:characters?|words?)(?: (?:left|remaining))?|"
+    r"q?\d*"
+    r")[\s.:*()\u2026-]*",
+    re.I,
+)
+# A sample answer in a placeholder, not the name of the field.
+_SAMPLE_RE = re.compile(r"e\.? ?g\b|ex\b|example\b|https?:|www\.|\d", re.I)
+
+# What names a box: its label, its attributes, and the text above it, one list of lines per
+# surrounding block, smallest first. Text above an earlier box belongs to that box, and text on
+# another control's label to that control.
+_BOX_TEXT_JS = r"""el => {
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const shown = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const byId = clean((el.getAttribute('aria-labelledby') || '').split(/\s+/)
+    .map(id => { const e = id && document.getElementById(id); return e ? e.innerText : ''; }).join(' '));
+  const label = clean([...(el.labels || [])].map(l => l.innerText).join(' '));
+  const isControl = e => e.matches('textarea, select, [contenteditable="true"], input:not([type="hidden"])') && shown(e);
+  const ofOther = e => { const l = e.closest('label'); return !!l && !!l.control && l.control !== el; };
+  const above = [];
+  let block = el.parentElement;
+  for (let depth = 0; block && block !== document.body && depth < 7; depth++, block = block.parentElement) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let text = '', otherBox = false;
+    for (let n = walker.nextNode(); n && n !== el; n = walker.nextNode()) {
+      if (n.nodeType === 1) {
+        if (isControl(n)) { text = ''; otherBox = true; }
+        else if (!/^(inline|contents)/.test(getComputedStyle(n).display) || n.tagName === 'BR') text += '\n';
+        continue;
+      }
+      const on = n.parentElement;
+      if (shown(on) && !ofOther(on) && !on.closest('button, script, style, option, textarea, [contenteditable="true"]')) {
+        text += n.nodeValue.replace(/\s+/g, ' ');
+      }
+    }
+    above.push(text.split('\n').map(clean).filter(Boolean));
+    if (otherBox) break;  // further out there is only the text of other boxes
+  }
+  return {label: byId || label, aria: clean(el.getAttribute('aria-label')),
+          placeholder: clean(el.getAttribute('placeholder')), above: above};
+}"""
+
+
+class UnclearQuestionError(ManualRequiredError):
+    """A box whose question cannot be read or told apart. Only a person can answer it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("", reason)
+
+    def __str__(self) -> str:
+        return self.reason  # there is no question to show
+
+    def result(self, site: str) -> ApplyResult:
+        # No hand-off: the AI agent would answer the same unknown question.
+        return ApplyResult(status="manual", notes=f"{site}: {self.reason}", handoff=False)
+
+
+def _question_text(value: Any) -> str:
+    """`value` as a question, or "" when it only says "write here"."""
+    text = re.sub(r"\s+", " ", value).strip().rstrip("* ").strip() if isinstance(value, str) else ""
+    return "" if _NOT_A_QUESTION_RE.fullmatch(text) else text
+
+
+def box_question(root: Any, box: Any) -> str:
+    """The question a form control asks, or "" when none can be read."""
+    try:
+        read = box.evaluate(_BOX_TEXT_JS)
+    except Exception as exc:
+        if is_lost_tab_error(exc):
+            raise
+        logger.debug("Text around a form box not read: %s", exc)
+        read = None
+    data = read if isinstance(read, dict) else _box_attributes(root, box)
+    named = _question_text(data.get("label")) or _question_text(data.get("aria"))
+    if named:
+        return named
+    above = ""
+    for lines in data.get("above") or []:
+        above = " ".join(line for line in lines if _question_text(line))
+        if above:
+            break
+    placeholder = _question_text(data.get("placeholder"))
+    if placeholder and "?" not in above and not _SAMPLE_RE.match(placeholder):
+        return placeholder
+    return above[-500:].rstrip("* ").strip()
+
+
+def _box_attributes(root: Any, box: Any) -> dict[str, Any]:
+    """The label and attributes alone, for when the page script cannot run."""
+    data: dict[str, Any] = {}
+    try:
+        for key, attr in (("aria", "aria-label"), ("placeholder", "placeholder")):
+            data[key] = box.get_attribute(attr)
+        el_id = box.get_attribute("id")
+        if isinstance(el_id, str) and el_id.strip():
+            label = root.locator(f'label[for="{el_id.strip()}"]').first
+            if label.count() > 0:
+                data["label"] = label.inner_text(timeout=500)
+    except Exception as exc:
+        if is_lost_tab_error(exc):
+            raise
+        logger.debug("Form box label not read: %s", exc)
+    return data
+
+
+def claim_question(question: str, asked: set[str], kind: str = "text box") -> str:
+    """Return `question`, after making sure that it was read and that only one box here asks it."""
+    if not question:
+        raise UnclearQuestionError(f"the question for a {kind} on the form could not be read; nothing was sent")
+    key = question.lower()
+    if key in asked:
+        raise UnclearQuestionError(
+            f"two boxes on the form carry the same text ({question[:120]!r}), so what each one asks is unknown; "
+            "nothing was sent"
+        )
+    asked.add(key)
+    return question
+
+
+class BoxNotFilledError(UnclearQuestionError):
+    """The page did not take an answer. The answer is known, so this is not a missing question."""
+
+
+def fill_box(box: Any, value: str, question: str) -> None:
+    """Type into a box, and stop when it stays empty: Submit must not follow a box that refused its answer."""
+    problem = f"the box did not take the answer for: {question[:200]}; nothing was sent"
+    try:
+        box.fill(value)
+        kept = box.input_value()
+    except Exception as exc:
+        if is_lost_tab_error(exc):
+            raise
+        logger.warning("Form box not filled: %s", exc)
+        raise BoxNotFilledError(problem) from exc
+    if str(value).strip() and isinstance(kept, str) and not kept.strip():
+        raise BoxNotFilledError(problem)
+
+
+def number_only(box: Any) -> dict[str, bool]:
+    """The extra argument for answer_question when the box takes nothing but a number."""
+    kind = box.get_attribute("type")
+    return {"numeric_only": True} if isinstance(kind, str) and kind.strip().lower() == "number" else {}
+
+
+# --- Which CV goes out: job["_cv_sent"] = {"kind", "name"}, read by the check before Submit -------
+
+_FILE_NAME_RE = re.compile(r"\S.*?\.(?:pdf|docx?)\b", re.I)
+_BEFORE_NAME_RE = re.compile(r"^(?:(?:(?:de)?select(?:ed)?|upload(?:ed)?|resume|cv)\b[:\s]+)+", re.I)
+_ABOUT_FILE_BOX_JS = """e => [e.name, e.id, e.getAttribute('aria-label'), e.accept,
+  ...[...(e.labels || [])].map(l => l.innerText)].filter(Boolean).join(' ')"""
+# A box for something else, unless it names the CV too ("CV or portfolio").
+_OTHER_FILE_RE = re.compile(r"cover|photo|picture|portfolio|certificat|transcript|sample|^\W*image/[\w*, /.-]+$", re.I)
+_CV_FILE_RE = re.compile(r"resume|r\u00e9sum\u00e9|curriculum|\bcv\b", re.I)
+# The browser's own file box shows the name itself, so it is not in the text of the page.
+_SHOWS_FILE_JS = """(e, name) => { const r = e.getBoundingClientRect(), st = getComputedStyle(e);
+  return !e.disabled && r.width > 1 && r.height > 1 && st.visibility !== 'hidden' && Number(st.opacity) !== 0
+    && [...(e.files || [])].some(f => f.name === name); }"""
+
+
+def clean_file_name(name: str) -> str:
+    return _BEFORE_NAME_RE.sub("", " ".join(name.split()))
+
+
+def names_in_text(text: str) -> list[str]:
+    """The names of the CV files in a page's text, in full: "old resume.pdf" is not "resume.pdf"."""
+    return [clean_file_name(name) for line in text.splitlines() for name in _FILE_NAME_RE.findall(line)]
+
+
+def shown_text(root: Any) -> str:
+    try:
+        text = root.inner_text(timeout=2000)
+    except Exception as exc:
+        if is_lost_tab_error(exc):
+            raise
+        return ""
+    return text if isinstance(text, str) else ""
+
+
+def file_names(root: Any) -> list[str]:
+    return names_in_text(shown_text(root))
+
+
+def cv_file_box(root: Any) -> Any | None:
+    """The file box that takes the CV, or None when the form offers none."""
+    boxes = root.locator('input[type="file"]')
+    count = boxes.count()
+    for box in [boxes.nth(i) for i in range(count if isinstance(count, int) else 0)]:
+        try:
+            about = box.evaluate(_ABOUT_FILE_BOX_JS)
+        except Exception as exc:
+            if is_lost_tab_error(exc):
+                raise
+            about = ""
+        if not isinstance(about, str) or _CV_FILE_RE.search(about) or not _OTHER_FILE_RE.search(about):
+            return box
+    return None
+
+
+def shows_uploaded_cv(root: Any, box: Any, name: str) -> bool:
+    """Wait until the page shows the name of the file it was given."""
+    for attempt in range(10):
+        if attempt:
+            time.sleep(1.0)
+        if clean_file_name(name) in file_names(root):
+            return True
+        try:
+            if box.evaluate(_SHOWS_FILE_JS, name) is True:
+                return True
+        except Exception as exc:  # a box can be redrawn once it has the file: the text decides
+            if is_lost_tab_error(exc):
+                raise
+    return False
+
+
+def attach_cv(root: Any, text_root: Any, resume_path: Path) -> dict[str, str]:
+    """Upload the CV and say which one goes out. An upload the page does not show stops the application.
+
+    root holds the form's controls, text_root its text. Without a file box the site sends a CV it
+    already has: "stored" when the only name it shows is this file's, else the profile's CV.
+    """
+    box = cv_file_box(root)
+    if box is None:
+        names = set(file_names(text_root))
+        if names == {clean_file_name(resume_path.name)}:
+            return {"kind": "stored", "name": resume_path.name}
+        return {"kind": "site_profile", "name": names.pop() if len(names) == 1 else ""}
+    try:
+        box.set_input_files(str(resume_path))
+    except Exception as exc:
+        if is_lost_tab_error(exc):
+            raise
+        logger.warning("Resume upload failed: %s", exc)
+        raise BoxNotFilledError("the form did not take the CV file; nothing was sent") from exc
+    if not shows_uploaded_cv(text_root, box, resume_path.name):
+        raise BoxNotFilledError("the form does not show the CV file after the upload; nothing was sent")
+    return {"kind": "uploaded", "name": str(resume_path)}
+
+
+# The names of the visible required controls still empty. A number box holding letters counts too:
+# its value reads as empty. Radio buttons and checkboxes are often drawn by their label.
+_EMPTY_REQUIRED_JS = r"""(el) => {
+  const root = el && el.querySelectorAll ? el : document;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const shown = e => {
+    if (!e) return false;
+    const r = e.getBoundingClientRect(), st = getComputedStyle(e);
+    return r.width > 1 && r.height > 1 && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+  };
+  const must = e => e.required || e.getAttribute('aria-required') === 'true';
+  const labelText = l => {  // without the text of the options of a dropdown inside the label
+    const copy = l.cloneNode(true);
+    copy.querySelectorAll('select, textarea').forEach(c => c.remove());
+    return copy.textContent;
+  };
+  const name = e => clean([...(e.labels || [])].map(labelText).join(' ')) || clean(e.getAttribute('aria-label'))
+    || clean(e.getAttribute('placeholder')) || clean(e.name) || 'a box without a name';
+  const skip = ['hidden', 'file', 'search', 'submit', 'button', 'image', 'reset'];
+  const out = [], groups = new Set();
+  for (const e of root.querySelectorAll('input, select, textarea')) {
+    if (e.disabled || e.readOnly || skip.includes(e.type)) continue;
+    if (e.type === 'radio' || e.type === 'checkbox') {
+      if (![e, ...(e.labels || []), e.parentElement].some(shown)) continue;
+      if (e.type === 'checkbox') { if (must(e) && !e.checked) out.push(name(e)); continue; }
+      const box = e.closest('fieldset, [role="radiogroup"]');
+      const members = [...root.querySelectorAll('input[type="radio"]')]
+        .filter(o => o === e || (e.name ? o.name === e.name && o.form === e.form : box && box.contains(o)));
+      if (groups.has(e)) continue;
+      members.forEach(o => groups.add(o));
+      if (members.some(o => o.checked) || !(members.some(must) || (box && must(box)))) continue;
+      const legend = box && box.querySelector('legend');
+      out.push(clean(legend && legend.innerText) || clean(box && box.getAttribute('aria-label')) || name(e));
+      continue;
+    }
+    if (!shown(e) || e.getAttribute('aria-hidden') === 'true') continue;
+    // A picker shows its choice next to the input, which stays empty.
+    if (e.tagName === 'INPUT' && (e.getAttribute('role') === 'combobox' || e.id.startsWith('react-select-'))) continue;
+    const option = e.tagName === 'SELECT' && e.selectedIndex === 0 ? clean(e.options[0].text) : '';
+    const empty = !clean(e.value) || /^\W*(?:please )?(?:select|choose)\b/i.test(option);
+    if (empty && (must(e) || (e.validity && e.validity.badInput))) out.push(name(e));
+  }
+  return out;
+}"""
+
+
+def require_no_empty_box(root: Any) -> None:
+    """Call before Submit with the page or the form: raises when a visible required box is still empty."""
+    try:
+        empty = root.evaluate(_EMPTY_REQUIRED_JS)
+    except Exception as exc:
+        if is_lost_tab_error(exc):
+            raise
+        raise BoxNotFilledError("the form could not be checked before Submit; nothing was sent") from exc
+    if isinstance(empty, list) and empty:
+        names = "; ".join(str(name)[:120] for name in empty[:3])
+        raise BoxNotFilledError(f"a required box is still empty: {names}; nothing was sent")
+
+
+def stopped_before_submit(job: dict[str, Any]) -> ApplyResult | None:
+    """Ask the engine's optional last check. A result means: do not click Submit.
+
+    Call it directly before the click, after every other check: passing uses up your approval.
+    """
+    hook = job.get("_before_submit")
+    if not callable(hook):
+        return None
+    try:
+        reasons = hook() or []
+    except Exception as exc:
+        # A check that cannot run has not said yes, and nothing has been sent so far.
+        logger.warning("The check before Submit failed: %s", exc)
+        reasons = ["the last check could not run"]
+    text = reasons if isinstance(reasons, str) else "; ".join(str(reason) for reason in reasons)
+    return ApplyResult(status="manual", handoff=False, notes=f"Stopped before Submit: {text}") if reasons else None
+
+
+# --- The site's own limit on applications ---------------------------------------------------------
+
+_LIMIT_START = r"^\W*(?:(?:error|sorry|oops|429)\W+)*"
+_LIMIT_RE = re.compile(
+    r"\byou(?:['\u2019]ve| have)?\b.{0,40}\b(?:reached|exceeded|hit|exhausted|crossed|used (?:up|all)|run out of)\b"
+    r".{0,60}\b(?:limit|quota|maximum|applications?)\b"
+    r"|\byour\b.{0,40}\b(?:limit|quota)\b.{0,30}\b(?:reached|exceeded|exhausted|expired|crossed|over)\b",
+    re.I,
+)
+_LIMIT_ABOUT_RE = re.compile(r"\bappl|\bsubmissions?\b|\brequests?\b|\btoday|\btomorrow\b|\bdaily\b|\b24 hours\b", re.I)
+_CLEAR_LIMIT_RE = re.compile(
+    r"\byou(?:['\u2019]ve| have)? (?:applied|apply|sent|submitted)\b.{0,20}\btoo many\b"
+    r"|\bwe limit (?:the number of |your )?(?:daily |easy apply )?(?:submissions|applications)\b"
+    rf"|{_LIMIT_START}(?:the )?(?:(?:daily|weekly|today['\u2019]s|easy|apply|job|applications?|maximum) )+(?:limit|quota)\b"
+    r".{0,30}\b(?:reached|exceeded|exhausted|expired|hit|over)\b"
+    rf"|{_LIMIT_START}too many (?:job )?(?:applications|requests|attempts)\b",
+    re.I,
+)
+
+
+def limit_message(page: Any) -> str:
+    """The sentence in which the site says that no more applications are taken now, or ""."""
+    for line in _body_text(page).splitlines():
+        for sentence in re.findall(r"[^.!?]+[.!?]*", line):
+            text = " ".join(sentence.split())
+            if len(text) > 200 or text.endswith("?"):
+                continue
+            if _CLEAR_LIMIT_RE.search(text) or (_LIMIT_RE.search(text) and _LIMIT_ABOUT_RE.search(text)):
+                return text[:150]
+    return ""
+
+
+def limit_result(page: Any, site: str) -> ApplyResult | None:
+    """Before a click. The engine reads "daily limit" in the notes and leaves the site alone for the day."""
+    said = limit_message(page)
+    if not said:
+        return None
+    return ApplyResult(status="manual", handoff=False, notes=f'{site} daily limit: the site says "{said}"; nothing was sent')
+
+
+def limit_after_click(page: Any, label: str) -> ApplyResult | None:
+    """After the final click. It may have gone through all the same, so only the user can clear it."""
+    said = limit_message(page)
+    return unverified(label, f'the site answered with a daily limit message ("{said}")') if said else None
+
+
+# --- The clicks -----------------------------------------------------------------------------------
+
+
+def require_no_captcha(page: Any, platform: str) -> None:
+    """Raise while the page shows any CAPTCHA, also one that asks for the characters in a picture."""
+    check_page_safety(page, platform)
+    reason = find_text_captcha(page)
+    if reason:
+        raise CaptchaOrBlockError(platform=platform or "unknown", reason=reason, url=str(getattr(page, "url", "")))
+
+
+# These five sites are known, so plain rules do here: a label that promises to send, and an Apply
+# button standing in a form together with boxes to fill in.
+_LABEL_JS = "e => [e.innerText, e.getAttribute('aria-label'), e.value].filter(Boolean).join(' | ')"
+_SENDING_LABEL_RE = re.compile(r"\b(?:submit|send|confirm|finish|complete|done)\b", re.I)
+_IN_A_FORM_JS = r"""e => { const form = e.form || e.closest('form');
+  return !!form && [...form.elements].some(b => b.tagName !== 'BUTTON' && b.getBoundingClientRect().width > 0
+    && !/^(hidden|submit|button|image|reset|search)$/.test(b.type)); }"""
+
+
+def require_step_button(button: Any) -> None:
+    """Next, Continue, Review: such a click comes without the last check, so it must not be able to send."""
+    label = button.evaluate(_LABEL_JS)
+    if isinstance(label, str) and _SENDING_LABEL_RE.search(label):
+        raise UnclearQuestionError("the button for the next step may send the application; nothing was sent")
+
+
+def open_form(page: Any, job: dict[str, Any], button: Any, *, site: str, wait: float = 1.5) -> ApplyResult | None:
+    """Click the Apply button that opens the form, also in a dry run. A result means: go no further."""
+    if button.evaluate(_IN_A_FORM_JS) is True:
+        return ApplyResult(
+            status="manual", handoff=False, notes=f"{site}: the Apply button may send the form at once; nothing was sent"
+        )
+    before = submission_markers(page, job)
+    button.click()
+    time.sleep(wait)
+    require_no_captcha(page, str(job.get("platform") or site.lower()))
+    if submission_markers(page, job) - before:
+        return unverified(f"{site} Apply", "the site showed it as sent at once, before any form")
+    return limit_result(page, site)
+
+
+def submit_and_confirm(page: Any, job: dict[str, Any], button: Any, *, label: str, badge: str = "") -> ApplyResult:
+    """The one final click of a live run: last checks, the click, then what the site says about it."""
+    before = submission_markers(page, job, badge)
+    require_no_captcha(page, str(job.get("platform") or ""))  # it may have come while the form was filled
+    stopped = limit_result(page, label) or stopped_before_submit(job)
+    if stopped is not None:
+        return stopped
+    try:
+        button.click()
+    except Exception as exc:
+        if not action_may_have_landed(exc):
+            raise  # the click never started, so nothing was sent
+        logger.warning("%s: the browser gave no answer to the final click; reading the page", label)
+    for _ in range(3):  # before confirm_submission leaves the page; nothing in here raises
+        time.sleep(1.0)
+        if submission_markers(page, job, badge) - before:
+            break
+        limited = limit_after_click(page, label)
+        if limited is not None:
+            return limited
+    return confirm_submission(page, job, before, label=label, badge=badge)
+
+
+# Internshala's cover letter box. A first box asking anything else gets its own answer.
+_COVER_BOX_RE = re.compile(r"cover letter|hired for this|why should you|why should we|about yourself|introduce", re.I)
 
 
 # --- Resume (the Internshala profile) -------------------------------------------------------
@@ -174,7 +635,7 @@ def resume_skills(profile: dict[str, Any] | None) -> list[str]:
 
 
 def parse_duration(text: str) -> tuple[str, str, bool]:
-    """("YYYY-MM" start, "YYYY-MM" end, still ongoing) from text such as "Apr 2024 - Present"; "" when absent."""
+    """("YYYY-MM" start, "YYYY-MM" end, still ongoing) from text such as "Jan 2021 - Present"; "" when absent."""
     low = str(text or "").lower()
     found = re.findall(r"\b(" + "|".join(_MONTHS) + r")[a-z]*\.?,?\s+(\d{4})\b", low)
     stamps = [f"{year}-{_MONTHS.index(mon) + 1:02d}" for mon, year in found]
@@ -211,36 +672,12 @@ def project_description(project: dict[str, Any]) -> str:
     return cut_text(" ".join(parts), INTERNSHALA_DESCRIPTION_MAX)
 
 
-def _with_scheme(link: str) -> str:
-    link = str(link or "").strip()
-    return link if not link or re.match(r"^https?://", link, re.I) else f"https://{link}"
-
-
 def github_profile_link(profile: dict[str, Any] | None) -> str:
     """The GitHub profile (not a repository) among the profile's links."""
     for link in (profile or {}).get("links") or []:
         bare = re.sub(r"^https?://(www\.)?", "", str(link).strip(), flags=re.I).strip("/")
         if bare.lower().startswith("github.com/") and bare.count("/") == 1:
             return f"https://{bare}"
-    return ""
-
-
-def project_key(project: dict[str, Any]) -> str:
-    """The project's short name: what comes before ":" in "Name: what it is"."""
-    name = str(project.get("name") or project.get("title") or "")
-    return re.split(r":|\s[-\u2013\u2014]\s|\||\(", name, maxsplit=1)[0].strip()
-
-
-def project_link(project: dict[str, Any], profile: dict[str, Any] | None) -> str:
-    """The project's live link: its own, else the profile link named after it (never a GitHub link)."""
-    own = project.get("link") or project.get("url")
-    if own:
-        return _with_scheme(str(own))
-    key = re.sub(r"[^a-z0-9]", "", project_key(project).lower())
-    for link in (profile or {}).get("links") or []:
-        low = str(link).lower()
-        if key and key in re.sub(r"[^a-z0-9]", "", low) and "github.com" not in low and "linkedin.com" not in low:
-            return _with_scheme(str(link))
     return ""
 
 
@@ -317,73 +754,103 @@ class InternshalaAdapter(PlatformAdapter):
     ) -> Iterator[JobPosting]:
         exclude_title_terms = get_exclude_title_terms(config)
         senior_keywords = keywords_not_asked_for(DEFAULT_SENIOR_TITLE_KEYWORDS, config)
-        target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 2)))
         known_hashes = set(config.get("_known_url_hashes") or ())
-        yielded_count = 0
+        budget = DiscoveryBudget.of(config)
         seen_urls: set[str] = set()
+        ended: set[str] = set()  # lists that had no more jobs on an earlier page
 
-        for page_num in range(1, max_pages + 1):
-            if yielded_count >= target_candidates:
+        for page_num, first_page_url, search_url in self._search_pages(budget, roles, locations, max_pages):
+            if budget.done:
                 break
-            for search_url in build_internshala_search_urls(roles, locations, page_num=page_num):
-                if yielded_count >= target_candidates:
-                    break
-                logger.info("Internshala search (p%d): %s", page_num, search_url)
-                page.goto(search_url, wait_until="domcontentloaded")
-                time.sleep(2.5)
-                check_page_safety(page, self.platform)
+            if first_page_url in ended:
+                continue
+            logger.info("Internshala search (p%d): %s", page_num, search_url)
+            page.goto(search_url, wait_until="domcontentloaded")
+            time.sleep(2.5)
+            check_page_safety(page, self.platform)
 
-                links = page.locator('a[href*="/job/detail/"], a[href*="/internship/detail/"]')
-                cnt = links.count()
-                if not isinstance(cnt, int) or cnt == 0:
+            links = page.locator('a[href*="/job/detail/"], a[href*="/internship/detail/"]')
+            cnt = links.count()
+            if not isinstance(cnt, int) or cnt == 0:
+                ended.add(first_page_url)
+                continue
+
+            candidates: list[tuple[str, str]] = []
+            for idx in range(min(cnt, 120)):
+                el = links.nth(idx)
+                href = (el.get_attribute("href") or "").split("?")[0]
+                if not href:
                     continue
+                full_url = f"https://internshala.com{href}" if href.startswith("/") else href
+                if full_url in seen_urls or compute_url_hash(full_url) in known_hashes:
+                    continue
+                title = next((ln.strip() for ln in (el.inner_text(timeout=600) or "").splitlines() if ln.strip()), "")
+                if not title or find_excluded_title_term(title, exclude_title_terms) or is_senior_title(title, senior_keywords):
+                    continue
+                seen_urls.add(full_url)
+                if not budget.title_ok(title):
+                    continue
+                candidates.append((full_url, title))
+                if len(candidates) >= max_jobs_per_query:
+                    break
 
-                candidates: list[tuple[str, str]] = []
-                for idx in range(min(cnt, max_jobs_per_query * 3)):
-                    el = links.nth(idx)
-                    href = (el.get_attribute("href") or "").split("?")[0]
-                    if not href:
+            for job_url, card_title in candidates:
+                if budget.done:
+                    break
+                try:
+                    page.goto(job_url, wait_until="domcontentloaded")
+                    time.sleep(1.5)
+                    check_page_safety(page, self.platform)
+                    title = self._first_text(page, [".profile", "h1"]) or card_title
+                    if find_excluded_title_term(title, exclude_title_terms):
+                        budget.opened += 1
                         continue
-                    full_url = f"https://internshala.com{href}" if href.startswith("/") else href
-                    if full_url in seen_urls or compute_url_hash(full_url) in known_hashes:
-                        continue
-                    title = (el.inner_text(timeout=600) or "").strip().splitlines()[0].strip() if el.inner_text(timeout=600) else ""
-                    if not title or find_excluded_title_term(title, exclude_title_terms) or is_senior_title(title, senior_keywords):
-                        continue
-                    seen_urls.add(full_url)
-                    candidates.append((full_url, title))
-                    if len(candidates) >= max_jobs_per_query:
-                        break
+                    company = self._first_text(page, [".company_name", "a.link_display_like_text"])
+                    loc_text = self._first_text(page, ["#location_names", ".location_link"]) or "India"
+                    desc = self._first_text(page, [".internship_details", ".detail_view", "main"])
+                    posting = JobPosting(
+                        platform=self.platform,
+                        url=job_url,
+                        title=title.strip(),
+                        company=company.strip(),
+                        location=loc_text.strip()[:120],
+                        description=desc.strip(),
+                        recruiter_email=extract_recruiter_email(desc),
+                    )
+                    budget.count(posting.title, posting.description, posting.location, posting.company)
+                except Exception as exc:
+                    if isinstance(exc, CaptchaOrBlockError) or is_lost_tab_error(exc):
+                        raise
+                    logger.warning("Failed reading Internshala job %s: %s", job_url, exc)
+                    continue
+                yield posting
 
-                for job_url, card_title in candidates:
-                    if yielded_count >= target_candidates:
-                        break
-                    try:
-                        page.goto(job_url, wait_until="domcontentloaded")
-                        time.sleep(1.5)
-                        check_page_safety(page, self.platform)
-                        title = self._first_text(page, [".profile", "h1"]) or card_title
-                        if find_excluded_title_term(title, exclude_title_terms):
-                            continue
-                        company = self._first_text(page, [".company_name", "a.link_display_like_text"])
-                        loc_text = self._first_text(page, ["#location_names", ".location_link"]) or "India"
-                        desc = self._first_text(page, [".internship_details", ".detail_view", "main"])
-                        yielded_count += 1
-                        yield JobPosting(
-                            platform=self.platform,
-                            url=job_url,
-                            title=title.strip(),
-                            company=company.strip(),
-                            location=loc_text.strip()[:120],
-                            description=desc.strip(),
-                            recruiter_email=extract_recruiter_email(desc),
-                        )
-                    except Exception as exc:
-                        if exc.__class__.__name__ == "CaptchaOrBlockError":
-                            raise
-                        logger.warning("Failed reading Internshala job %s: %s", job_url, exc)
-                        continue
+    @staticmethod
+    def _search_pages(
+        budget: DiscoveryBudget, roles: list[str], locations: list[str], max_pages: int
+    ) -> Iterator[tuple[int, str, str]]:
+        """(page, that list's first page, address): Internshala's own lists, then every role in turn."""
+        used: set[str] = set()
+
+        def fresh(pairs: list[tuple[str, str]], page_num: int) -> Iterator[tuple[int, str, str]]:
+            for first, url in pairs:
+                if url and url not in used:
+                    used.add(url)
+                    yield page_num, first, url
+
+        def feeds(page_num: int) -> list[tuple[str, str]]:
+            return list(zip(_internshala_feed_urls(roles, locations), _internshala_feed_urls(roles, locations, page_num)))
+
+        yield from fresh(feeds(1), 1)
+        last_page = 1
+        # Role lists are for all of India, so the locations do not multiply them.
+        for page_num, role, _ in budget.searches(roles, [""], max_pages):
+            if page_num != last_page:
+                last_page = page_num
+                yield from fresh(feeds(page_num), page_num)
+            pairs = zip(_internshala_role_urls(role, locations), _internshala_role_urls(role, locations, page_num))
+            yield from fresh(list(pairs), page_num)
 
     def _first_text(self, page: Any, selectors: list[str]) -> str:
         for sel in selectors:
@@ -393,7 +860,9 @@ class InternshalaAdapter(PlatformAdapter):
                     txt = loc.inner_text(timeout=1500).strip()
                     if txt:
                         return txt
-            except Exception:
+            except Exception as exc:
+                if is_lost_tab_error(exc):
+                    raise  # not an empty page: nothing more can be read here
                 continue
         return ""
 
@@ -406,6 +875,7 @@ class InternshalaAdapter(PlatformAdapter):
         resume_path: Path,
         live: bool = False,
     ) -> ApplyResult:
+        job.pop("_cv_sent", None)
         page.goto(job["url"], wait_until="domcontentloaded")
         time.sleep(2.0)
         check_page_safety(page, self.platform)
@@ -414,6 +884,9 @@ class InternshalaAdapter(PlatformAdapter):
         # "150+ candidates have already applied", which is about other people.
         if page_says_you_applied(self._first_text(page, ["body"]) or ""):
             return ApplyResult(status="skipped", notes="Already applied on Internshala")
+        limited = limit_result(page, "Internshala")
+        if limited is not None:
+            return limited
 
         ext_btn = page.locator('a[target="_blank"][href^="http"]:has-text("Apply"):not([href*="internshala.com"])').first
         if ext_btn.count() > 0 and ext_btn.is_visible(timeout=500):
@@ -432,40 +905,38 @@ class InternshalaAdapter(PlatformAdapter):
         if not live:
             return ApplyResult(status="dry_run_ok", notes="Dry run verified Internshala Apply button")
 
-        apply_btn.click()
-        time.sleep(1.5)
+        stopped = open_form(page, job, apply_btn, site="Internshala")
+        if stopped is not None:
+            return stopped
         proceed = page.locator('button:has-text("Proceed to application")').first
-        if proceed.count() > 0 and proceed.is_visible(timeout=1500):
-            proceed.click()
-            time.sleep(1.5)
-
         try:
+            if proceed.count() > 0 and proceed.is_visible(timeout=1500):
+                require_step_button(proceed)
+                proceed.click()
+                time.sleep(1.5)
+
+            asked: set[str] = set()
             textareas = page.locator("#application_form textarea, form textarea")
-            for idx in range(min(textareas.count(), 6)):
+            for idx in range(textareas.count()):
                 ta = textareas.nth(idx)
                 if not ta.is_visible(timeout=300) or (ta.input_value(timeout=200) or "").strip():
                     continue
-                if idx == 0:
-                    ta.fill(tailored.cover_note)
+                question = box_question(page, ta)
+                if idx == 0 and ("?" not in question or _COVER_BOX_RE.search(question)):
+                    fill_box(ta, tailored.cover_note, question or "cover letter")
                 else:
-                    from jobpilot.platforms.external_apply import _field_label
+                    claim_question(question, asked)
+                    fill_box(ta, form_answerer.answer_question(question, job_context=job), question)
 
-                    q = _field_label(page, ta) or "Assessment question"
-                    ta.fill(form_answerer.answer_question(q, job_context=job))
-
-            f_in = page.locator('input[type="file"]').first
-            if f_in.count() > 0:
-                try:
-                    f_in.set_input_files(str(resume_path))
-                except Exception:
-                    pass
-
+            cv = attach_cv(page, page.locator("body").first, resume_path)
             sub_btn = page.locator('#submit, input[type="submit"][value*="Submit" i], button:has-text("Submit")').first
             if sub_btn.count() == 0 or not sub_btn.is_visible(timeout=1500):
                 return ApplyResult(status="manual", notes="Internshala Submit button not found")
-            sub_btn.click()
-            time.sleep(2.5)
-            return ApplyResult(status="applied", notes="Submitted via Internshala Apply")
+            require_no_empty_box(page)
+            job["_cv_sent"] = cv
+            return submit_and_confirm(page, job, sub_btn, label="Internshala Apply")
+        except UnclearQuestionError as exc:
+            return exc.result("Internshala Apply")
         except ManualRequiredError as exc:
             return ApplyResult(status="manual", notes=str(exc), missing_question=exc.question)
 

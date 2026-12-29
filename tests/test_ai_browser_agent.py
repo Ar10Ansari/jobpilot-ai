@@ -50,10 +50,10 @@ def test_ai_browser_agent_dry_run_stops_before_final_submit(tmp_path: Path):
     )
     gemini = MagicMock()
     gemini.generate_json.side_effect = [
-        BrowserAction(action="fill", element_id=0, value="Asha Rani Verma", reason="Fill name"),
+        BrowserAction(action="fill", element_id=0, value="Asha Devi Rao", reason="Fill name"),
         BrowserAction(action="click", element_id=1, reason="Submit form"),
     ]
-    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Rani Verma"}, answers={}, max_steps=5)
+    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Devi Rao"}, answers={}, max_steps=5)
     tailored = TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body")
     result, _ = agent.apply_on_page(page, {"title": "AI Engineer", "company": "Acme"}, tailored, resume, live=False)
     assert result.status == "dry_run_ok"
@@ -83,7 +83,7 @@ def test_ai_browser_agent_live_applies_and_extracts_email(tmp_path: Path):
         if gemini.generate_json.call_count >= 2
         else "Apply for AI Engineer. Questions? Email hiring@acme.ai"
     )
-    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Rani Verma"}, answers={}, max_steps=5)
+    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Devi Rao"}, answers={}, max_steps=5)
     tailored = TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body")
     result, email = agent.apply_on_page(page, {"title": "AI Engineer", "company": "Acme"}, tailored, resume, live=True)
     assert result.status == "applied"
@@ -125,15 +125,15 @@ def test_save_learned_answer_persists_and_updates_form_answerer(tmp_path: Path):
 
 def test_extract_visible_recruiter_email_ignores_candidate_self_email():
     page = _make_fake_page(
-        body_text="Logged in as asha@example.com. Send resume to hr@acme-ai.io",
-        mailtos=["mailto:asha@example.com"],
+        body_text="Logged in as asha.rao@example.com. Send resume to hr@acme-ai.io",
+        mailtos=["mailto:asha.rao@example.com"],
     )
-    assert extract_visible_recruiter_email(page, ignore_emails={"asha@example.com"}) == "hr@acme-ai.io"
+    assert extract_visible_recruiter_email(page, ignore_emails={"asha.rao@example.com"}) == "hr@acme-ai.io"
     page_only_self = _make_fake_page(
-        body_text="Candidate email: asha@example.com",
-        mailtos=["mailto:asha@example.com"],
+        body_text="Candidate email: asha.rao@example.com",
+        mailtos=["mailto:asha.rao@example.com"],
     )
-    assert extract_visible_recruiter_email(page_only_self, ignore_emails={"asha@example.com"}) == ""
+    assert extract_visible_recruiter_email(page_only_self, ignore_emails={"asha.rao@example.com"}) == ""
 
 
 def test_ai_browser_agent_blocks_linkedin_did_you_finish_applying_yes(tmp_path: Path):
@@ -145,12 +145,12 @@ def test_ai_browser_agent_blocks_linkedin_did_you_finish_applying_yes(tmp_path: 
             {"idx": 0, "tag": "button", "type": "button", "label": "Yes", "value": "", "required": False},
         ],
     )
-    page.url = "https://www.linkedin.com/jobs/view/9000000001"
+    page.url = "https://www.linkedin.com/jobs/view/9000000101"
     gemini = MagicMock()
     gemini.generate_json.return_value = BrowserAction(action="click", element_id=0, reason="Confirm applied")
-    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Rani Verma"}, answers={}, max_steps=3)
+    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Devi Rao"}, answers={}, max_steps=3)
     tailored = TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body")
-    result, _ = agent.apply_on_page(page, {"title": "AI Engineer", "company": "Vandelay"}, tailored, resume, live=True)
+    result, _ = agent.apply_on_page(page, {"title": "AI Engineer", "company": "XCaliber"}, tailored, resume, live=True)
     assert result.status == "manual"
     assert "Did you finish applying" in result.notes
 
@@ -167,7 +167,7 @@ def _claim_run(tmp_path: Path, body_text: str, button: str, reason: str):
         BrowserAction(action="click", element_id=0, reason="Apply"),
         BrowserAction(action="done_applied", reason=reason),
     ]
-    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Rani Verma"}, answers={}, max_steps=5)
+    agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha Devi Rao"}, answers={}, max_steps=5)
     tailored = TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body")
     result, _ = agent.apply_on_page(page, {"title": "AI Engineer", "company": "Acme"}, tailored, resume, live=True)
     return result
@@ -201,7 +201,7 @@ def test_ai_browser_agent_dry_run_stops_before_one_click_apply_on_job_boards(tmp
             body_text="AI Engineer\nWalk-in drive",
             elements=[{"idx": 0, "tag": "button", "type": "button", "label": label, "value": "", "required": False}],
         )
-        page.url = "https://www.naukri.com/job-listings-ai-engineer-acme-hyderabad-2-to-6-years-111226000040"
+        page.url = "https://www.naukri.com/job-listings-ai-engineer-acme-hyderabad-2-to-6-years-900000000102"
         gemini = MagicMock()
         gemini.generate_json.return_value = BrowserAction(action="click", element_id=0, reason="Start the application")
         agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha"}, answers={}, max_steps=4)
@@ -219,7 +219,7 @@ def test_ai_browser_agent_ignores_confirmation_wording_that_was_on_the_page_from
     gemini.generate_json.return_value = BrowserAction(action="need_human", reason="Offline form", missing_question="Post it?")
     agent = AIBrowserAgent(gemini=gemini, profile={"name": "Asha"}, answers={}, max_steps=3)
     tailored = TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body")
-    result, _ = agent.apply_on_page(page, {"title": "Programmer", "company": "Globex"}, tailored, resume, live=True)
+    result, _ = agent.apply_on_page(page, {"title": "Programmer", "company": "BHU"}, tailored, resume, live=True)
     assert result.status == "manual"  # not "applied" at step 1
     assert gemini.generate_json.call_count == 1
 
@@ -305,12 +305,15 @@ _NAME = {"idx": 0, "tag": "input", "type": "text", "label": "Full Name", "value"
 def test_dry_run_stops_before_a_submit_input_whose_text_is_in_value(tmp_path: Path):
     submit = {"idx": 1, "tag": "input", "type": "submit", "label": "", "value": "Submit Application", "required": False}
     result, gemini = _guard_run(tmp_path, [_NAME, submit], BrowserAction(action="click", element_id=1, reason="Send"), live=False)
-    assert result.status == "dry_run_ok" and "Submit Application" in result.notes
+    assert result.status == "manual" and "no field was filled in" in result.notes and "Submit Application" in result.notes
     assert gemini.generate_json.call_count == 1
+    submit["filled"] = True  # as the page reports it once a box holds something
+    result, _ = _guard_run(tmp_path, [_NAME, submit], BrowserAction(action="click", element_id=1, reason="Send"), live=False)
+    assert result.status == "dry_run_ok" and "Submit Application" in result.notes
 
 
 def test_dry_run_stops_before_a_forms_final_apply_button(tmp_path: Path):
-    apply_btn = {"idx": 1, "tag": "button", "type": "button", "label": "Apply", "value": "", "required": False}
+    apply_btn = {"idx": 1, "tag": "button", "type": "button", "label": "Apply", "value": "", "required": False, "filled": True}
     result, gemini = _guard_run(tmp_path, [_NAME, apply_btn], BrowserAction(action="click", element_id=1, reason="Send"), live=False)
     assert result.status == "dry_run_ok" and gemini.generate_json.call_count == 1
 

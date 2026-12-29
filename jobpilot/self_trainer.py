@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,7 @@ import yaml
 
 from jobpilot.config import DEFAULT_PROJECT_ROOT, get_exclude_terms, load_answers, resolve_path
 from jobpilot.roles import configured_roles
-from jobpilot.forms import FormAnswerer, normalize_question_key
+from jobpilot.forms import FormAnswerer, is_placeholder_question, normalize_question_key, note_choice
 from jobpilot.logger import get_logger
 from jobpilot.resume_parser import load_profile
 from jobpilot.tracker import JobTracker
@@ -23,8 +24,17 @@ def save_learned_answer(
     question: str,
     answer: str,
     form_answerer: FormAnswerer | None = None,
+    options: list[str] | None = None,
 ) -> str:
-    """Persist a learned question->answer mapping into data/answers.yaml (custom_questions)."""
+    """Persist a learned question->answer mapping into data/answers.yaml (custom_questions).
+
+    Returns "" when nothing was saved. An answer to "Enter text ..." belongs to a question nobody could read,
+    and saved it would be given to the next unreadable one. `options` are the choices the form offered: an
+    answer picked from them is saved as such and does not replace the fact on other forms.
+    """
+    if is_placeholder_question(question):
+        logger.warning("Not learned: %r is only a placeholder, not a question", question)
+        return ""
     clean_q = normalize_question_key(question)
     clean_a = (answer or "").strip()
     if not clean_q or not clean_a:
@@ -41,6 +51,7 @@ def save_learned_answer(
         custom = {}
     custom[clean_q] = clean_a
     data["custom_questions"] = custom
+    note_choice(data, question, clean_a, options)
 
     answers_path.parent.mkdir(parents=True, exist_ok=True)
     answers_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
@@ -49,6 +60,7 @@ def save_learned_answer(
         if not isinstance(form_answerer.answers.get("custom_questions"), dict):
             form_answerer.answers["custom_questions"] = {}
         form_answerer.answers["custom_questions"][clean_q] = clean_a
+        note_choice(form_answerer.answers, question, clean_a, options)
 
     logger.info("Learned new Q&A into %s: %r -> %r", answers_path, clean_q, clean_a)
     return clean_a
@@ -59,10 +71,11 @@ def ask_user_if_interactive(
     answers_path: Path,
     form_answerer: FormAnswerer | None = None,
     job_context: dict[str, Any] | None = None,
+    options: list[str] | None = None,
 ) -> str | None:
     """Prompt the user in an interactive terminal for a missing answer and learn it permanently."""
     q = (question or "").strip()
-    if not q:
+    if is_placeholder_question(q):
         return None
     if not (sys.stdin and sys.stdin.isatty()):
         return None
@@ -72,13 +85,27 @@ def ask_user_if_interactive(
         job_label = f" (for {job_context.get('title', '')} at {job_context.get('company', '')})"
     print(f"\n[JobPilot Needs Your Answer]{job_label}")
     print(f"  Question: {q}")
+    _show_choices(options)
     try:
         resp = input("  Your answer (or press Enter to skip): ").strip()
     except (EOFError, KeyboardInterrupt):
         return None
     if not resp:
         return None
-    return save_learned_answer(answers_path, q, resp, form_answerer=form_answerer)
+    return save_learned_answer(answers_path, q, resp, form_answerer=form_answerer, options=options)
+
+
+def _show_choices(options: list[str] | None) -> None:
+    if options:
+        print("  The form offers: " + " | ".join(options))
+
+
+def _choices(job: dict[str, Any]) -> list[str]:
+    try:
+        found = json.loads(job.get("question_options") or "[]")
+    except ValueError:
+        return []
+    return [str(o) for o in found] if isinstance(found, list) else []
 
 
 def collect_pending_questions(tracker: JobTracker, limit: int = 100) -> list[dict[str, Any]]:
@@ -86,20 +113,22 @@ def collect_pending_questions(tracker: JobTracker, limit: int = 100) -> list[dic
     seen: dict[str, dict[str, Any]] = {}
     for job in tracker.list_manual_jobs(limit=limit):
         q = (job.get("missing_question") or "").strip()
-        if not q:
+        if is_placeholder_question(q):  # no question to ask you about
             continue
         norm = normalize_question_key(q)
-        if not norm:
-            continue
         if norm not in seen:
             seen[norm] = {
                 "question": q,
                 "norm_key": norm,
                 "count": 1,
+                "options": [],
+                "jobs": [],
                 "sample_job": f"{job.get('title', '')} ({job.get('company', '')})",
             }
         else:
             seen[norm]["count"] += 1
+        seen[norm]["jobs"].append(job)
+        seen[norm]["options"] += [o for o in _choices(job) if o not in seen[norm]["options"]]
     return sorted(seen.values(), key=lambda x: x["count"], reverse=True)
 
 
@@ -127,6 +156,7 @@ def run_interactive_training(config: dict[str, Any]) -> dict[str, Any]:
         for item in pending:
             print(f"\n  [{item['count']} job(s)] e.g. {item['sample_job']}")
             print(f"  Question: {item['question']}")
+            _show_choices(item["options"])
             if not (sys.stdin and sys.stdin.isatty()):
                 continue
             try:
@@ -135,10 +165,12 @@ def run_interactive_training(config: dict[str, Any]) -> dict[str, Any]:
                 break
             if ans.lower() == "q":
                 break
-            if ans:
-                save_learned_answer(answers_path, item["question"], ans, form_answerer=fa)
+            if ans and save_learned_answer(answers_path, item["question"], ans, form_answerer=fa, options=item["options"]):
                 learned += 1
+                still = sum(not fa.can_answer(item["question"], _choices(job) or None, job) for job in item["jobs"])
+                if still:
+                    print(f"  Saved, but it does not fit the form of {still} of these jobs. Please open those yourself.")
 
-    requeued = requeue_resolved_manual_jobs(tracker, fa)
+    requeued = requeue_resolved_manual_jobs(tracker, fa, config=config)
     print(f"\n[JobPilot Train] Learned {learned} answer(s); re-queued {requeued} manual job(s).")
     return {"pending_questions": len(pending), "learned": learned, "requeued": requeued}

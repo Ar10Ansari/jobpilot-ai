@@ -4,42 +4,71 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote_plus
 
-from jobpilot.facts import education_span, project_short_name, school_key
+from jobpilot.browse_bridge import action_may_have_landed
 from jobpilot.config import get_exclude_terms
 from jobpilot.forms import FormAnswerer, ManualRequiredError
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
-from jobpilot.matcher import find_excluded_title_term, get_exclude_title_terms
+from jobpilot.matcher import (
+    _max_review_years,
+    extract_url_min_years,
+    find_excluded_title_term,
+    get_exclude_title_terms,
+)
 from jobpilot.platforms.base import (
     ApplyResult,
+    DiscoveryBudget,
     JobPosting,
     PlatformAdapter,
+    css_quote,
     is_grounded_resume_skill,
     ordered_resume_skills,
     skills_match,
-    css_quote,
 )
 from jobpilot.platforms.external_apply import apply_on_external_site
-from jobpilot.safety import check_page_safety
+from jobpilot.platforms.internshala import (
+    limit_after_click,
+    limit_result,
+    require_no_captcha,
+    stopped_before_submit,
+)
+from jobpilot.platforms.submission import confirm_submission, submission_markers, unverified
+from jobpilot.profile_facts import education_years, project_key, short_institution
+from jobpilot.safety import CaptchaOrBlockError, check_page_safety, is_lost_tab_error
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
 
 logger = get_logger("platforms.naukri")
 
 
+_REMOTE_WORDS = {"remote", "work from home", "wfh"}
+_WORLDWIDE_WORDS = {"worldwide", "global", "anywhere"}
+
+
 def build_naukri_search_url(role: str, location: str, experience: int = 0, page_num: int = 1) -> str:
-    """Build a Naukri job search URL explicitly filtering experience=0 with optional page pagination."""
+    """Build a Naukri job search URL explicitly filtering experience=0 with optional page pagination.
+
+    "Remote" is a filter on Naukri (wfhType=2, work from home), not a place: searched as a place
+    it returned office jobs from all over India.
+    """
     role_slug = re.sub(r"[^a-z0-9]+", "-", role.lower()).strip("-")
-    loc_slug = re.sub(r"[^a-z0-9]+", "-", location.lower()).strip("-")
     page_suffix = f"-{page_num}" if page_num > 1 else ""
-    url = (
-        f"https://www.naukri.com/{role_slug}-jobs-in-{loc_slug}{page_suffix}"
-        f"?k={quote_plus(role)}&l={quote_plus(location)}&experience={int(experience)}"
-    )
+    if location.strip().lower() in _REMOTE_WORDS:
+        url = (
+            f"https://www.naukri.com/{role_slug}-jobs{page_suffix}"
+            f"?k={quote_plus(role)}&experience={int(experience)}&wfhType=2"
+        )
+    else:
+        loc_slug = re.sub(r"[^a-z0-9]+", "-", location.lower()).strip("-")
+        url = (
+            f"https://www.naukri.com/{role_slug}-jobs-in-{loc_slug}{page_suffix}"
+            f"?k={quote_plus(role)}&l={quote_plus(location)}&experience={int(experience)}"
+        )
     if page_num > 1:
         url += f"&pageNo={int(page_num)}"
     return url
@@ -58,6 +87,44 @@ def _company_url_from_notes(notes: str) -> str:
         if "naukri.com" not in url.lower():
             return url.rstrip(".,;")
     return ""
+
+
+def _history_text(job: dict[str, Any]) -> str:
+    """What earlier attempts at this job recorded: the current notes and the first failure."""
+    return " ".join(str(job.get(key) or "") for key in ("first_failure", "notes"))
+
+
+def _company_site_history(job: dict[str, Any]) -> bool:
+    """Did an earlier attempt click "Apply on company site"?"""
+    history = _history_text(job).lower()
+    return (
+        str(job.get("apply_type") or "") == "external"
+        or bool(str(job.get("company_url") or "").strip())
+        or any(tok in history for tok in _HANDOFF_NOTE_TOKENS)
+    )
+
+
+# Submit may already have gone through on an earlier attempt.
+_UNCONFIRMED_RE = re.compile(r"\bnot verified\b|\bconfirmation (?:text )?not detected\b", re.I)
+# The notes a job gets when it goes back in the queue. The job row handed to us may have been read
+# before this attempt was counted, so attempts=1 alone does not prove this is the first one.
+_REQUEUED_RE = re.compile(r"\bauto-?requeued\b|\bre-?queued\b|\bauto-retry\b|\bapply error\b", re.I)
+
+
+def _tried_before(job: dict[str, Any]) -> bool:
+    return (
+        int(job.get("attempts") or 0) > 1
+        or bool(str(job.get("first_failure") or "").strip())
+        or bool(_REQUEUED_RE.search(str(job.get("notes") or "")))
+        or bool(job.get("_naukri_apply_clicked"))
+    )
+
+
+def _known_company_url(job: dict[str, Any]) -> str:
+    saved = str(job.get("company_url") or "").strip()
+    if saved.lower().startswith(("http://", "https://")) and "naukri.com" not in saved.lower():
+        return saved
+    return _company_url_from_notes(_history_text(job))
 
 
 class _UrlTrigger:
@@ -93,6 +160,81 @@ def _it_skill_years(answers: dict[str, Any] | None) -> dict[str, tuple[int, str]
     return out
 
 
+# Naukri's own mark on a job this account applied to.
+_APPLIED_BADGE = '#already-applied, .already-applied, span:text-is("Applied")'
+
+# The chat that asks the recruiter's questions after Apply. Its live markup was never captured, so
+# every part is looked for in several ways and nothing found means stop, not guess.
+_CHAT_DRAWER = '.chatbot_Drawer, div[class*="chatbot"]'
+_CHAT_MESSAGES = '.botItem .botMsg, [class*="botMsg"]'
+_CHAT_OPTIONS = (
+    'button.chip, .chatbot_Chip, .chipItem, .ssrc__radio-btn label, .ssrc__label, label:has(input[type="radio"]), '
+    '[role="option"], [role="radio"]'
+)
+_CHAT_BOXES = (
+    'input[type="text"], input[type="number"], input[type="tel"], input[type="email"], input[type="url"], '
+    'input:not([type]), textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]',
+    '[role="textbox"], .textArea',  # only when nothing above shows: these can be wrappers
+)
+_CHAT_SEND = (
+    'button:has-text("Save"), button:has-text("Send"), button:has-text("Submit")',
+    ".sendMsg",
+    'div[class*="send"]',
+)
+_CHAT_FINISHED_RE = re.compile(r"\bthank(?:s| you) for (?:your|the|all your) (?:responses?|answers?)\b", re.I)
+# "Hi, thank you for showing interest. Kindly answer the recruiter's questions": a greeting, not a question.
+_CHAT_GREETING_RE = re.compile(
+    r"\bthank(?:s| you) for (?:showing |your )?interest\b|\b(?:kindly|please) answer (?:all )?(?:the|these|a few|our)\b",
+    re.I,
+)
+_CHAT_MAX_QUESTIONS = 15
+_NO_ANSWER = "no answer to give"
+_CHAT_POLLS = 10  # x _CHAT_POLL_SECONDS: about 5 seconds for a question, its options or its box
+_CHAT_POLL_SECONDS = 0.5
+# An option above the newest question belongs to an earlier one still shown in the chat.
+_CHAT_IS_OLD_JS = """(el, sel) => {
+  const root = el.closest('.chatbot_Drawer') || document;
+  const last = Array.from(root.querySelectorAll(sel)).pop();
+  return !!last && !!(el.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING);
+}"""
+_CHAT_DISABLED_JS = """el => !!el.closest('[disabled], [aria-disabled="true"], .disabled')"""
+# Names of the parts only, never their text: what is needed to write the right selector later.
+_CHAT_OUTLINE_JS = """el => Array.from(el.querySelectorAll('*')).slice(-60).map(e =>
+  e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\\s+/).join('.') : '')
+  + ['type', 'role', 'contenteditable'].filter(a => e.hasAttribute(a)).map(a => `[${a}=${e.getAttribute(a)}]`).join('')
+).join(' ')"""
+
+
+@dataclass
+class _ChatPrompt:
+    """What the chat shows now: a new question with a way to answer it, or that it is over."""
+
+    question: str = ""
+    options: list[tuple[str, Any]] = field(default_factory=list)
+    box: Any = None
+    over: bool = False
+
+
+def _shown(loc: Any) -> list[Any]:
+    """The visible elements of a locator (the first 30 at most)."""
+    count = loc.count()
+    if not isinstance(count, int):
+        return [loc.first]  # a stand-in page in the tests that only describes one element
+    elements = (loc.nth(i) for i in range(min(count, 30)))
+    return [el for el in elements if el.is_visible(timeout=300) is not False]
+
+
+def _squash(text: Any) -> str:
+    return " ".join(str(text or "").replace("\u200b", "").split())
+
+
+def _naukri_cv_note(result: ApplyResult) -> ApplyResult:
+    """Naukri's own Apply sends the CV stored on the profile, never the one tailored for the job."""
+    sent = "" if result.status == "applied" else "If it went through, "
+    result.notes = f"{result.notes.rstrip('. ')}. {sent}CV sent: the one on your Naukri profile"
+    return result
+
+
 class NaukriAdapter(PlatformAdapter):
     platform = "naukri"
 
@@ -122,110 +264,117 @@ class NaukriAdapter(PlatformAdapter):
         plat_cfg = (config.get("platforms") or {}).get("naukri") or {}
         exp = int(plat_cfg.get("experience", 0))
         exclude_title_terms = get_exclude_title_terms(config)
-        target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 1)))
         known_hashes = set(config.get("_known_url_hashes") or ())
+        budget = DiscoveryBudget.of(config)
+        max_years = _max_review_years(config)
+        # Naukri lists jobs in India: as a place, "Worldwide" only brings unrelated ones.
+        places = [loc for loc in locations if loc.strip().lower() not in _WORLDWIDE_WORDS]
 
-        yielded_count = 0
         seen_urls: set[str] = set()
+        exhausted: set[tuple[str, str]] = set()  # searches whose later pages are not worth opening
 
-        for role in roles:
-            if yielded_count >= target_candidates:
-                break
-            for location in locations:
-                if yielded_count >= target_candidates:
+        for page_num, role, location in budget.searches(roles, places, max_pages):
+            if (role, location) in exhausted:
+                continue
+            search_url = build_naukri_search_url(role, location, experience=exp, page_num=page_num)
+            logger.info("Naukri search (p%d): %s | %s -> %s", page_num, role, location, search_url)
+            page.goto(search_url, wait_until="domcontentloaded")
+            time.sleep(2.5)
+            check_page_safety(page, self.platform)
+
+            matching, candidate_links = self._read_search_cards(
+                page, budget, exclude_title_terms, known_hashes, seen_urls, max_jobs_per_query
+            )
+            if matching == 0:
+                exhausted.add((role, location))
+            logger.info("Naukri found %d new links for %s / %s (p%d)", len(candidate_links), role, location, page_num)
+            for job_url, card_title in candidate_links:
+                if budget.done:
                     break
-                for page_num in range(1, max_pages + 1):
-                    if yielded_count >= target_candidates:
-                        break
-                    search_url = build_naukri_search_url(role, location, experience=exp, page_num=page_num)
-                    logger.info("Naukri search (p%d): %s | %s -> %s", page_num, role, location, search_url)
-                    page.goto(search_url, wait_until="domcontentloaded")
-                    time.sleep(2.5)
-                    check_page_safety(page, self.platform)
+                try:
+                    posting = self._read_posting(page, job_url, card_title, location, exclude_title_terms)
+                except CaptchaOrBlockError:
+                    raise
+                except Exception as exc:
+                    if is_lost_tab_error(exc):
+                        raise
+                    budget.opened += 1
+                    logger.warning("Failed reading Naukri job %s: %s", job_url, exc)
+                    continue
+                if posting is None:
+                    budget.opened += 1
+                    continue
+                if (extract_url_min_years(job_url) or 0) > max_years:
+                    # Naukri often gives the experience range in the address only, which the budget does not
+                    # see. The posting is still passed on, so that its skip is saved.
+                    budget.opened += 1
+                else:
+                    budget.count(posting.title, posting.description, posting.location, posting.company)
+                yield posting
 
-                    anchors = page.locator('a.title, a[href*="job-listings-"]')
-                    total_anchors = anchors.count()
-                    if total_anchors == 0:
-                        break
-                    candidate_links: list[tuple[str, str]] = []
-                    for idx in range(min(total_anchors, max_jobs_per_query * 3)):
-                        el = anchors.nth(idx)
-                        href = (el.get_attribute("href") or "").split("?")[0]
-                        title = (el.inner_text() or "").strip()
-                        if not href or "naukri.com" not in href or href in seen_urls or compute_url_hash(href) in known_hashes:
-                            continue
-                        excl = find_excluded_title_term(title, exclude_title_terms)
-                        if excl:
-                            logger.info("Naukri discovery skipped (role_not_target, matched %r): %s", excl, title)
-                            continue
-                        seen_urls.add(href)
-                        candidate_links.append((href, title))
-                        if len(candidate_links) >= max_jobs_per_query:
-                            break
+    def _read_search_cards(
+        self,
+        page: Any,
+        budget: DiscoveryBudget,
+        exclude_title_terms: list[str],
+        known_hashes: set[str],
+        seen_urls: set[str],
+        limit: int,
+    ) -> tuple[int, list[tuple[str, str]]]:
+        """(how many cards have a fitting title, the new ones to open). Known jobs count as fitting."""
+        anchors = page.locator('a.title, a[href*="job-listings-"]')
+        matching = 0
+        links: list[tuple[str, str]] = []
+        for idx in range(min(anchors.count(), limit * 3)):
+            el = anchors.nth(idx)
+            href = (el.get_attribute("href") or "").split("?")[0]
+            title = (el.inner_text() or "").strip()
+            if not title or not href or "naukri.com" not in href:
+                continue  # no title: the company logo, which links to the same job
+            excl = find_excluded_title_term(title, exclude_title_terms)
+            if excl or not budget.title_ok(title):
+                logger.info("Naukri discovery skipped (role_not_target, matched %r): %s", excl or "title check", title)
+                continue
+            matching += 1
+            if href in seen_urls or compute_url_hash(href) in known_hashes:
+                continue
+            seen_urls.add(href)
+            links.append((href, title))
+            if len(links) >= limit:
+                break
+        return matching, links
 
-                    logger.info("Naukri found %d candidate links for %s / %s (p%d)", len(candidate_links), role, location, page_num)
-                    for job_url, card_title in candidate_links:
-                        if yielded_count >= target_candidates:
-                            break
-                        try:
-                            page.goto(job_url, wait_until="domcontentloaded")
-                            time.sleep(1.5)
-                            check_page_safety(page, self.platform)
+    def _read_posting(
+        self, page: Any, job_url: str, card_title: str, location: str, exclude_title_terms: list[str]
+    ) -> JobPosting | None:
+        """Open one job and read it; None when its full title is not a target role."""
+        page.goto(job_url, wait_until="domcontentloaded")
+        time.sleep(1.5)
+        check_page_safety(page, self.platform)
 
-                            title = self._first_text(page, ["h1.styles_jd-header-title__rZwM1", "h1"]) or card_title
-                            excl_full = find_excluded_title_term(title, exclude_title_terms)
-                            if excl_full:
-                                logger.info("Naukri discovery skipped (role_not_target, matched %r): %s", excl_full, title)
-                                continue
-                            company = self._first_text(
-                                page,
-                                [
-                                    ".styles_jd-header-comp-name__MvqAI a",
-                                    ".jd-header-comp-name a",
-                                    "a[title*='Jobs']",
-                                ],
-                            )
-                            loc_text = self._first_text(
-                                page,
-                                [
-                                    ".styles_jhc__loc___Du2H",
-                                    ".location",
-                                ],
-                            ) or location
-                            description = self._first_text(
-                                page,
-                                [
-                                    "section.styles_job-desc-container__txpYf",
-                                    ".job-desc",
-                                    "main",
-                                ],
-                            )
-                            recruiter_block = self._first_text(
-                                page,
-                                [
-                                    ".styles_recruiter-details__aBc12",
-                                    ".recruiter-details",
-                                    ".contact-details",
-                                ],
-                            )
-                            if not title:
-                                continue
-                            yielded_count += 1
-                            yield JobPosting(
-                                platform=self.platform,
-                                url=job_url,
-                                title=title.strip(),
-                                company=company.strip(),
-                                location=loc_text.strip()[:120],
-                                description=description.strip(),
-                                recruiter_email=extract_recruiter_email(description, recruiter_block),
-                            )
-                        except Exception as exc:
-                            if exc.__class__.__name__ == "CaptchaOrBlockError":
-                                raise
-                            logger.warning("Failed reading Naukri job %s: %s", job_url, exc)
-                            continue
+        title = self._first_text(page, ["h1.styles_jd-header-title__rZwM1", "h1"]) or card_title
+        excl_full = find_excluded_title_term(title, exclude_title_terms)
+        if excl_full:
+            logger.info("Naukri discovery skipped (role_not_target, matched %r): %s", excl_full, title)
+            return None
+        company = self._first_text(
+            page, [".styles_jd-header-comp-name__MvqAI a", ".jd-header-comp-name a", "a[title*='Jobs']"]
+        )
+        loc_text = self._first_text(page, [".styles_jhc__loc___Du2H", ".location"]) or location
+        description = self._first_text(page, ["section.styles_job-desc-container__txpYf", ".job-desc", "main"])
+        recruiter_block = self._first_text(
+            page, [".styles_recruiter-details__aBc12", ".recruiter-details", ".contact-details"]
+        )
+        return JobPosting(
+            platform=self.platform,
+            url=job_url,
+            title=title.strip(),
+            company=company.strip(),
+            location=loc_text.strip()[:120],
+            description=description.strip(),
+            recruiter_email=extract_recruiter_email(description, recruiter_block),
+        )
 
     def _first_text(self, page: Any, selectors: list[str]) -> str:
         for sel in selectors:
@@ -235,7 +384,9 @@ class NaukriAdapter(PlatformAdapter):
                     txt = loc.inner_text(timeout=2000).strip()
                     if txt:
                         return txt
-            except Exception:
+            except Exception as exc:
+                if is_lost_tab_error(exc):
+                    raise  # not an empty page: nothing more can be read here
                 continue
         return ""
 
@@ -248,6 +399,16 @@ class NaukriAdapter(PlatformAdapter):
         resume_path: Path,
         live: bool = False,
     ) -> ApplyResult:
+        job.pop("_cv_sent", None)
+        if _UNCONFIRMED_RE.search(_history_text(job)):
+            # Naukri cannot tell us whether that went through: its badge also follows a mere click.
+            return ApplyResult(
+                status="manual",
+                handoff=False,
+                company_url=_known_company_url(job),
+                notes="NOT verified: an earlier attempt may already have sent this application. "
+                "Check the company site or your email before applying again.",
+            )
         page.goto(job["url"], wait_until="domcontentloaded")
         try:
             page.wait_for_selector(
@@ -264,30 +425,34 @@ class NaukriAdapter(PlatformAdapter):
             '#company-site-button, button:has-text("Apply on company site"), a:has-text("Apply on company site")'
         ).first
         if company_site_btn.count() > 0 and company_site_btn.is_visible(timeout=1500):
-            return apply_on_external_site(
-                page, company_site_btn, job, tailored, form_answerer, resume_path, live=live
+            return self._apply_on_company_site(
+                page, company_site_btn, job, tailored, form_answerer, resume_path, live
             )
 
-        already_applied = page.locator('#already-applied, .already-applied, span:text-is("Applied")').first
+        already_applied = page.locator(_APPLIED_BADGE).first
         if already_applied.count() > 0 and already_applied.is_visible(timeout=500):
-            # Naukri shows this badge as soon as its "Apply on company site" button is clicked.
-            # If our own earlier attempt was such a hand-off that never finished, the badge is
-            # not an application: the company form still has to be completed by hand.
-            notes_text = str(job.get("notes") or "")
-            handed_off = str(job.get("apply_type") or "") == "external" or any(
-                tok in notes_text.lower() for tok in _HANDOFF_NOTE_TOKENS
-            )
-            if handed_off:
-                company_url = _company_url_from_notes(notes_text)
+            # Naukri shows this badge as soon as its "Apply on company site" button is clicked, so it
+            # only proves an application when no earlier attempt of ours could have caused it.
+            if _company_site_history(job):
+                company_url = _known_company_url(job)
                 if company_url:
                     # Go back to the company form the earlier attempt reached and carry on there.
-                    return apply_on_external_site(
-                        page, _UrlTrigger(page, company_url), job, tailored, form_answerer, resume_path, live=live
+                    return self._apply_on_company_site(
+                        page, _UrlTrigger(page, company_url), job, tailored, form_answerer, resume_path, live
                     )
                 return ApplyResult(
                     status="manual",
+                    handoff=False,
                     notes="Naukri shows 'Applied' only because its company-site button was clicked earlier; "
                     "the application on the company site was not completed (finish it there)",
+                )
+            if _tried_before(job):
+                return ApplyResult(
+                    status="manual",
+                    handoff=False,
+                    notes="NOT verified: Naukri shows 'Applied', but an earlier attempt may have caused that without "
+                    "finishing (its company-site button sets the same mark). Check your email or the company site "
+                    "before applying again.",
                 )
             return ApplyResult(status="skipped", notes="Already applied on Naukri")
 
@@ -298,89 +463,313 @@ class NaukriAdapter(PlatformAdapter):
         if not live:
             return ApplyResult(
                 status="dry_run_ok",
-                notes="Dry run verified Naukri Apply button and session without submitting",
+                notes="Dry run verified Naukri Apply button and session without submitting "
+                "(a live run sends the CV on your Naukri profile)",
             )
 
-        apply_btn.click()
-        time.sleep(2.0)
-        check_page_safety(page, self.platform)
+        # Without questions this one click is the whole application, so the last check comes before it.
+        before = submission_markers(page, job, _APPLIED_BADGE)
+        require_no_captcha(page, self.platform)
+        job["_cv_sent"] = {"kind": "site_profile", "name": ""}
+        stopped = limit_result(page, "Naukri") or stopped_before_submit(job)
+        if stopped is not None:
+            return stopped
+        job["_naukri_apply_clicked"] = True  # a second try on this same job must not trust the badge
+        try:
+            apply_btn.click()
+        except Exception as exc:
+            if not action_may_have_landed(exc):
+                raise  # the click never started, so nothing was sent
+            logger.warning("Naukri: the browser gave no answer to the Apply click; reading the page")
 
-        drawer = page.locator('.chatbot_Drawer, div[class*="chatbot"]').first
-        if drawer.count() > 0 and drawer.is_visible(timeout=2000):
-            last_question = ""
-            try:
-                for _ in range(8):
-                    if drawer.count() == 0 or not drawer.is_visible(timeout=500):
-                        break
-                    question_el = drawer.locator('.botItem .botMsg, [class*="botMsg"]').last
-                    question = question_el.inner_text(timeout=1000).strip() if question_el.count() > 0 else ""
-                    if question and question == last_question:
-                        raise ManualRequiredError(question, "Naukri chatbot did not advance after answering question")
-                    last_question = question
+        stopped = self._answer_chat(page, job, form_answerer, before)
+        if stopped is None and not submission_markers(page, job, _APPLIED_BADGE) - before:
+            stopped = self._limit_reached(page)
+        if stopped is not None:
+            return stopped
+        return _naukri_cv_note(confirm_submission(page, job, before, label="Naukri Apply", badge=_APPLIED_BADGE))
 
-                    options_els = drawer.locator('button.chip, .ssrc__radio-btn label, .ssrc__label, label:has(input[type="radio"]), [role="option"]')
-                    if options_els.count() == 0:
-                        options_els = drawer.locator('input[type="radio"]')
-                    opt_cnt = options_els.count()
-                    if opt_cnt > 0:
-                        options = []
-                        seen_o: set[str] = set()
-                        for i in range(opt_cnt):
-                            txt = (options_els.nth(i).inner_text() or options_els.nth(i).get_attribute("value") or options_els.nth(i).get_attribute("id") or "").strip()
-                            if txt and txt.lower() not in seen_o:
-                                seen_o.add(txt.lower())
-                                options.append(txt)
-                        ans = form_answerer.answer_question(question, options=options, job_context=job)
-                        for i in range(opt_cnt):
-                            el_i = options_els.nth(i)
-                            txt = (el_i.inner_text() or el_i.get_attribute("value") or el_i.get_attribute("id") or "").strip()
-                            if txt.lower() == ans.lower():
-                                try:
-                                    el_i.click()
-                                except Exception:
-                                    el_id = (el_i.get_attribute("id") or "").strip()
-                                    lbl_el = drawer.locator(f'label[for="{el_id}"]').first if el_id else None
-                                    if lbl_el is not None and lbl_el.count() > 0:
-                                        lbl_el.click()
-                                    else:
-                                        el_i.click(force=True)
-                                break
-                        save_btn = drawer.locator('button:has-text("Save"), button:has-text("Send"), button:has-text("Submit"), div[class*="send"]').first
-                        if save_btn.count() > 0 and save_btn.is_visible(timeout=500):
-                            save_btn.click()
-                    else:
-                        inp = drawer.locator('input[type="text"], input[type="number"], textarea').first
-                        if inp.count() > 0 and inp.is_visible(timeout=500):
-                            ans = form_answerer.answer_question(question or "Additional info", options=None, job_context=job)
-                            inp.fill(ans)
-                            send_btn = drawer.locator('button:has-text("Save"), button:has-text("Send"), button:has-text("Submit"), div[class*="send"]').first
-                            if send_btn.count() > 0:
-                                send_btn.click()
-                        else:
-                            break
-                    time.sleep(1.0)
-                    done_msg = drawer.locator(':text-matches("successfully applied|applied to", "i")').first
-                    if done_msg.count() > 0:
-                        break
-            except ManualRequiredError as exc:
-                close_drawer = drawer.locator('button[aria-label="Close"], [class*="cross"], [class*="close"]').first
-                if close_drawer.count() > 0:
-                    try:
-                        close_drawer.click()
-                    except Exception:
-                        pass
-                return ApplyResult(status="manual", notes=str(exc), missing_question=exc.question)
+    def _apply_on_company_site(
+        self,
+        page: Any,
+        trigger: Any,
+        job: dict[str, Any],
+        tailored: TailoredContent,
+        form_answerer: FormAnswerer,
+        resume_path: Path,
+        live: bool,
+    ) -> ApplyResult:
+        """Continue on the employer's site, and keep its address whatever happens there.
 
+        The click turns Naukri's button into the 'Applied' badge, so the link cannot be found on
+        Naukri again. The job row is marked first: a second try in this run gets the same row.
+        """
+        known = _known_company_url(job)
+        job["apply_type"] = "external"
+        result = apply_on_external_site(page, trigger, job, tailored, form_answerer, resume_path, live=live)
+        reached = getattr(result, "company_url", "")
+        reached = reached if isinstance(reached, str) and reached else ""
+        notes = getattr(result, "notes", "")
+        url = reached or _company_url_from_notes(notes if isinstance(notes, str) else "") or known
+        if url:
+            result.company_url = job["company_url"] = url
+        return result
+
+    def _limit_reached(self, page: Any) -> ApplyResult | None:
+        limited = limit_after_click(page, "Naukri Apply")
+        return _naukri_cv_note(limited) if limited is not None else None
+
+    # --- The chat with the recruiter's questions ---
+
+    def _answer_chat(
+        self, page: Any, job: dict[str, Any], form_answerer: FormAnswerer, before: set[str]
+    ) -> ApplyResult | None:
+        """Answer the questions Naukri asks after Apply. None: the chat is over, look for the confirmation.
+
+        The last answer sends the application, and nothing marks which one is the last. So once an
+        answer was given, the job only goes back to the user as unfinished when a new question shows.
+        Until a question was seen, the click on Apply may have been the whole application.
+        """
+        previous, answered, asked = "", False, False
+        try:
+            time.sleep(2.0)
+            check_page_safety(page, self.platform)
+            limited = None if submission_markers(page, job, _APPLIED_BADGE) - before else self._limit_reached(page)
+            if limited is not None:  # read now: such a message can fade within seconds
+                return limited
+            drawer = page.locator(_CHAT_DRAWER).first
+            if not self._chat_opened(page, job, drawer, before):
+                return None
+            for _ in range(_CHAT_MAX_QUESTIONS):
+                prompt = self._await_chat_prompt(page, job, drawer, before, previous)
+                if prompt.over:
+                    return None
+                if not prompt.question:
+                    if answered:
+                        return None  # no further question came: the application may have been sent
+                    self._log_chat_outline(drawer, job)
+                    self._close_chat(drawer)
+                    return ApplyResult(status="manual", handoff=False, notes="Naukri chat: the question could not be read")
+                asked = True
+                if not prompt.options and prompt.box is None:
+                    self._log_chat_outline(drawer, job)
+                    if answered and "?" not in prompt.question:
+                        return None  # may be a closing line in words we do not know, with the application sent
+                    return self._stop_chat(drawer, "no answer box found", prompt.question)
+                if prompt.options:
+                    chosen = self._chat_choice(prompt, form_answerer, job)
+                    require_no_captcha(page, self.platform)  # any answer may be the one that sends
+                    answered = True  # set before the click: a click whose answer is lost may have landed
+                    self._click_option(page, drawer, chosen, prompt.question)
+                else:
+                    problem = self._type_answer(page, prompt, form_answerer, job)
+                    send = None if problem else self._chat_send_button(drawer)
+                    if problem or send is None:
+                        why = problem or "no active Send button found"
+                        return self._stop_chat(drawer, why, prompt.question, no_answer=problem == _NO_ANSWER)
+                    require_no_captcha(page, self.platform)
+                    answered = True
+                    send.click()
+                previous = prompt.question
+                time.sleep(_CHAT_POLL_SECONDS)
+                check_page_safety(page, self.platform)
+            prompt = self._await_chat_prompt(page, job, drawer, before, previous)
+            if prompt.over or not prompt.question:
+                return None
+            return self._stop_chat(drawer, f"still asking after {_CHAT_MAX_QUESTIONS} answers", prompt.question)
+        except ManualRequiredError as exc:
+            self._close_chat(drawer)
+            return ApplyResult(status="manual", notes=str(exc), missing_question=exc.question)
+        except CaptchaOrBlockError as exc:
+            return _naukri_cv_note(unverified("Naukri Apply", f"the site then showed a safety check ({exc.reason})"))
+        except Exception as exc:
+            if not asked:
+                logger.warning("Naukri page not read after the click on Apply: %s", exc)
+                return _naukri_cv_note(unverified("Naukri Apply", "the page could not be read after the click"))
+            if not answered:
+                raise  # a question is open, so nothing was sent; the engine knows a lost tab from a failed click
+            logger.warning("Naukri chat stopped after an answer was given: %s", exc)
+            return _naukri_cv_note(unverified("Naukri Apply", "the chat stopped answering after an answer was given"))
+
+    def _chat_opened(self, page: Any, job: dict[str, Any], drawer: Any, before: set[str]) -> bool:
+        """Wait a little for the chat: leaving the page while it opens would lose the application."""
+        for attempt in range(6):
             if drawer.count() > 0 and drawer.is_visible(timeout=500):
-                q_left_el = drawer.locator('.botItem .botMsg, [class*="botMsg"]').last
-                q_left = q_left_el.inner_text(timeout=500).strip() if q_left_el.count() > 0 else "Naukri chatbot question"
-                return ApplyResult(
-                    status="manual",
-                    notes="Naukri chatbot still awaiting input after step loop",
-                    missing_question=q_left,
-                )
+                return True
+            if submission_markers(page, job, _APPLIED_BADGE) - before:
+                return False
+            if attempt < 5:
+                time.sleep(_CHAT_POLL_SECONDS)
+        return False
 
-        return ApplyResult(status="applied", notes="Submitted via Naukri Apply")
+    def _chat_over(self, page: Any, job: dict[str, Any], drawer: Any, before: set[str]) -> bool:
+        if drawer.count() == 0 or not drawer.is_visible(timeout=500):
+            return True
+        # The chat window can stay open with "successfully applied" in it.
+        return bool(submission_markers(page, job, _APPLIED_BADGE) - before)
+
+    def _await_chat_prompt(
+        self, page: Any, job: dict[str, Any], drawer: Any, before: set[str], previous: str
+    ) -> _ChatPrompt:
+        """Wait up to about 5 seconds for a new question and the options or box to answer it with.
+
+        Options must show twice and a box three times in a row for the same question: the box is
+        often there before the options, and the last question's options can outlive it for a moment.
+        """
+        prompt, steady, last_seen = _ChatPrompt(), 0, None
+        for _ in range(_CHAT_POLLS):
+            if self._chat_over(page, job, drawer, before):
+                return _ChatPrompt(over=True)
+            question = self._chat_question(drawer)
+            if _CHAT_FINISHED_RE.search(question):
+                return _ChatPrompt(question=question, over=True)
+            greeting = bool(_CHAT_GREETING_RE.search(question)) and "?" not in question
+            if question and question != previous and not greeting:
+                options = self._chat_options(drawer)
+                box = None if options else self._chat_box(drawer)
+                prompt = _ChatPrompt(question=question, options=options, box=box)
+                seen = (question, tuple(text for text, _ in options), prompt.box is not None)
+                steady = steady + 1 if seen == last_seen else 1
+                last_seen = seen
+                if (options and steady >= 2) or (prompt.box is not None and steady >= 3):
+                    return prompt
+            time.sleep(_CHAT_POLL_SECONDS)
+        return prompt
+
+    def _chat_question(self, drawer: Any) -> str:
+        message = drawer.locator(_CHAT_MESSAGES).last
+        return _squash(message.inner_text(timeout=1000))[:500] if message.count() > 0 else ""
+
+    def _chat_options(self, drawer: Any) -> list[tuple[str, Any]]:
+        """The answers offered for the newest question, as (text, element)."""
+        found = _shown(drawer.locator(_CHAT_OPTIONS)) or _shown(drawer.locator('input[type="radio"]'))
+        options: list[tuple[str, Any]] = []
+        for el in found:
+            if el.evaluate(_CHAT_IS_OLD_JS, _CHAT_MESSAGES) is True:
+                continue
+            text = self._option_text(drawer, el)
+            if text and text.lower() not in {seen.lower() for seen, _ in options}:
+                options.append((text, el))
+        return options
+
+    def _option_text(self, drawer: Any, el: Any) -> str:
+        text = _squash(el.inner_text())
+        if text:
+            return text
+        label = self._label_for(drawer, el)
+        return (_squash(label.inner_text()) if label is not None else "") or _squash(
+            el.get_attribute("value") or el.get_attribute("id")
+        )
+
+    def _label_for(self, drawer: Any, el: Any) -> Any | None:
+        el_id = el.get_attribute("id")
+        if not isinstance(el_id, str) or not el_id.strip():
+            return None
+        label = drawer.locator(f"label[for={css_quote(el_id)}]").first
+        return label if label.count() > 0 else None
+
+    def _chat_box(self, drawer: Any) -> Any | None:
+        """The one box to type in. Several at once (day, month, year) are not one answer: none."""
+        for selector in _CHAT_BOXES:
+            boxes = _shown(drawer.locator(selector))
+            if boxes:
+                return boxes[0] if len(boxes) == 1 else None
+        return None
+
+    def _chat_send_button(self, drawer: Any) -> Any | None:
+        """The Send/Save control once it is active, or None. Naukri keeps it inactive while the box is empty."""
+        for attempt in range(5):
+            for selector in _CHAT_SEND:
+                buttons = _shown(drawer.locator(selector))
+                if buttons:
+                    if buttons[0].evaluate(_CHAT_DISABLED_JS) is not True:
+                        return buttons[0]
+                    break
+            if attempt < 4:
+                time.sleep(_CHAT_POLL_SECONDS)
+        return None
+
+    def _chat_choice(self, prompt: _ChatPrompt, form_answerer: FormAnswerer, job: dict[str, Any]) -> Any:
+        texts = [text for text, _ in prompt.options]
+        # "Skip this question" is a way out, not an answer.
+        real = [text for text in texts if not text.lower().startswith("skip")] or texts
+        answer = _squash(form_answerer.answer_question(prompt.question, options=real, job_context=job)).lower()
+        for text, el in prompt.options:
+            if text.lower() == answer:
+                return el
+        raise ManualRequiredError(prompt.question, "Naukri chat: the saved answer is not one of the options")
+
+    def _click_option(self, page: Any, drawer: Any, el: Any, question: str) -> None:
+        try:
+            el.click()
+        except Exception as exc:
+            if action_may_have_landed(exc):
+                raise
+            label = self._label_for(drawer, el)
+            if label is not None:
+                label.click()
+            else:
+                el.click(force=True)
+        time.sleep(_CHAT_POLL_SECONDS)
+        # A chip answers at once. If the next question is there already, its Save is not ours to click.
+        if drawer.count() == 0 or self._chat_question(drawer) != question:
+            return
+        send = self._chat_send_button(drawer)
+        if send is not None:
+            require_no_captcha(page, self.platform)
+            send.click()
+
+    def _type_answer(
+        self, page: Any, prompt: _ChatPrompt, form_answerer: FormAnswerer, job: dict[str, Any]
+    ) -> str:
+        """Type the answer with the keyboard, so Send becomes active. Returns what went wrong, else ""."""
+        box = prompt.box
+        extra = {"numeric_only": True} if box.get_attribute("type") == "number" else {}
+        # One line: Enter would send half an answer.
+        answer = _squash(form_answerer.answer_question(prompt.question, options=None, job_context=job, **extra))
+        if not answer:
+            return _NO_ANSWER
+        box.click()
+        if self._box_text(box):
+            page.keyboard.press("Control+A")
+            page.keyboard.press("Delete")
+        page.keyboard.type(answer)
+        if self._box_text(box) != answer:
+            return "the typed answer did not appear in the box"
+        return ""
+
+    def _box_text(self, box: Any) -> str:
+        return _squash(box.evaluate("el => 'value' in el ? el.value : el.innerText"))
+
+    def _log_chat_outline(self, drawer: Any, job: dict[str, Any]) -> None:
+        """Keep the names of the chat's parts in the log, so the right selector can be added."""
+        try:
+            outline = str(drawer.evaluate(_CHAT_OUTLINE_JS))[:3000]
+            logger.warning("Naukri chat not understood for job #%s; its parts: %s", job.get("id"), outline)
+        except Exception as exc:
+            logger.debug("Chat outline not read: %s", exc)
+
+    def _stop_chat(self, drawer: Any, why: str, question: str, no_answer: bool = False) -> ApplyResult:
+        """Give the job to the user. The question counts as missing only when there is no answer to it.
+
+        When the page would not take an answer, saving one changes nothing: as a missing question
+        the job would be queued again on every run, and the user asked what is already answered.
+        """
+        self._close_chat(drawer)
+        return ApplyResult(
+            status="manual",
+            handoff=False,
+            notes=f"Naukri chat: {why} for: {question[:200]}",
+            missing_question=question if no_answer else "",
+        )
+
+    def _close_chat(self, drawer: Any) -> None:
+        try:
+            close = drawer.locator('button[aria-label="Close"], [class*="cross"], [class*="close"]').first
+            if close.count() > 0:
+                close.click(timeout=2000)
+        except Exception as exc:
+            logger.debug("Naukri chat not closed: %s", exc)
 
     def _scroll_profile(self, page: Any) -> None:
         """Scroll through Naukri profile page so lazy/virtualized sections mount cleanly."""
@@ -821,7 +1210,7 @@ class NaukriAdapter(PlatformAdapter):
                 exp_lines = exp_entry.get("highlights") or exp_entry.get("bullets") or []
                 exp_desc = " ".join(str(b).strip() for b in exp_lines if str(b).strip())[:1000]
                 edit_emp = page.locator(
-                    f'[aria-label="Edit {exp_title}"], [aria-label^="Edit {exp_title.split(" ")[0]}"], #lazyEmployment .edit'
+                    f'[aria-label="Edit {exp_title}"], #lazyEmployment .edit'
                 ).first
                 if edit_emp.count() > 0:
                     edit_emp.scroll_into_view_if_needed(timeout=4000)
@@ -853,6 +1242,7 @@ class NaukriAdapter(PlatformAdapter):
             try:
                 edu_entry = (prof.get("education") or [])[0]
                 inst_name = str(edu_entry.get("institution") or "").strip()
+                start_year, end_year = education_years(edu_entry)
                 edu_snapshot = str(
                     page.evaluate(
                         """() => {
@@ -862,8 +1252,7 @@ class NaukriAdapter(PlatformAdapter):
                     )
                     or ""
                 ).lower()
-                start_year, end_year, _ = education_span(edu_entry)
-                if inst_name and school_key(inst_name) in edu_snapshot and end_year in edu_snapshot:
+                if inst_name and short_institution(edu_entry) in edu_snapshot and end_year in edu_snapshot:
                     updated_parts.append("education")
                 else:
                     add_edu = page.locator('[aria-label="Add education Education"], #lazyEducation .add').first
@@ -891,11 +1280,11 @@ class NaukriAdapter(PlatformAdapter):
             try:
                 proj = (prof.get("projects") or [])[0]
                 proj_name = str(proj.get("name") or "").strip()[:100]
+                edit_name = project_key(proj)
                 highlights = " ".join(str(h).strip() for h in (proj.get("highlights") or []) if str(h).strip())
                 stack = ", ".join(str(s).strip() for s in (proj.get("tech_stack") or []) if str(s).strip())
                 proj_desc = f"{highlights} Tech Stack: {stack}.".strip()[:980]
-                short_name = project_short_name(prof)
-                named = f"[aria-label^={css_quote(f'Edit {short_name}')}], " if short_name else ""
+                named = f"[aria-label^={css_quote(f'Edit {edit_name}')}], " if edit_name else ""
                 edit_proj = page.locator(named + "#lazyProject .edit").first
                 if edit_proj.count() > 0:
                     edit_proj.scroll_into_view_if_needed(timeout=4000)
@@ -988,8 +1377,11 @@ class NaukriAdapter(PlatformAdapter):
             f"Updated: {updated_parts}; Manual/Failed: {manual_parts}"
         )
 
-    def refresh_profile(self, page: Any, resume_path: Path) -> tuple[bool, str]:
-        """Weekly Naukri refresh: re-upload resume and re-save headline to stay active in search."""
+    def refresh_profile(self, page: Any, resume_path: Path | None) -> tuple[bool, str]:
+        """Weekly Naukri refresh: re-upload resume and re-save headline to stay active in search.
+
+        resume_path None leaves the CV on the profile as it is.
+        """
         page.goto("https://www.naukri.com/mnjuser/profile", wait_until="domcontentloaded")
         time.sleep(2.5)
         check_page_safety(page, self.platform)
@@ -999,7 +1391,7 @@ class NaukriAdapter(PlatformAdapter):
         # 1. Re-upload resume PDF if file input exists.
         try:
             file_inp = page.locator('input#attachCV, input[type="file"][accept*="pdf"]').first
-            if file_inp.count() > 0 and resume_path.exists():
+            if resume_path is not None and file_inp.count() > 0 and resume_path.exists():
                 file_inp.set_input_files(str(resume_path))
                 time.sleep(2.5)
                 actions.append("re-uploaded resume.pdf")

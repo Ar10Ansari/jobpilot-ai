@@ -70,10 +70,10 @@ def test_no_response_is_worked_out_from_age_and_reading_changes_nothing(tmp_path
 
 
 def test_title_family_buckets() -> None:
-    assert title_family("AI Engineering Intern (LLM Tooling)") == "intern/trainee"
+    assert title_family("AI Engineering Intern (Agentic Workflows)") == "intern/trainee"
     assert title_family("Junior Generative AI Engineer") == "genai/llm"
     assert title_family("Artificial Intelligence Engineer") == "ai"
-    assert title_family("Junior Node.js / React Developer") == "full-stack/web"
+    assert title_family("Junior React / Node.js Developer") == "full-stack/web"
     assert title_family("Software Engineer") == "software"
     assert title_family("Operations Associate") == "other"
 
@@ -329,12 +329,12 @@ def test_marking_applied_today_starts_the_company_cooldown(tmp_path: Path) -> No
 def test_mark_applied_by_hand_refuses_bad_input(tmp_path: Path) -> None:
     tracker = JobTracker(tmp_path / "t.db")
     kit = _kit_job(tracker)
-    queued, _ = tracker.upsert_discovered_job("naukri", "https://naukri.example/job/9", "AI Engineer", "Acme")
-    tracker.update_match(queued, 80, 0.0, "Fit", "queued")
+    skipped, _ = tracker.upsert_discovered_job("naukri", "https://naukri.example/job/9", "AI Engineer", "Acme")
+    tracker.update_status(skipped, "skipped")
     tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    with pytest.raises(ValueError, match="only a job waiting for you"):
-        mark_applied_by_hand(tracker, queued)
+    with pytest.raises(ValueError, match="is 'skipped'; only a job that is new, ready or waiting for you"):
+        mark_applied_by_hand(tracker, skipped)
     with pytest.raises(ValueError, match="No tracked job"):
         mark_applied_by_hand(tracker, 9999)
     with pytest.raises(ValueError, match="Date must look like"):
@@ -346,6 +346,44 @@ def test_mark_applied_by_hand_refuses_bad_input(tmp_path: Path) -> None:
     mark_applied_by_hand(tracker, kit)
     with pytest.raises(ValueError, match="is 'applied'"):
         mark_applied_by_hand(tracker, kit)  # a second time is refused, so the date cannot be overwritten
+
+
+@pytest.mark.parametrize("status", ["manual", "skipped", "dry_run_ok"])
+def test_a_run_does_not_write_over_what_you_did_by_hand(tmp_path: Path, status: str) -> None:
+    tracker = JobTracker(tmp_path / "t.db")
+    kit = _kit_job(tracker)
+    mark_applied_by_hand(tracker, kit)
+    tracker.update_status(kit, status, notes="Form not finished")
+    tracker.update_match(kit, 10, None, "Low", "skipped", notes="Low score")  # a search that runs at the same time
+    tracker.set_fields(kit, notes="Nothing was sent", lane="you_apply")
+    assert tracker.get_job(kit)["status"] == "applied" and tracker.get_job(kit)["notes"].startswith("Applied by hand")
+
+
+@pytest.mark.parametrize("status", ["found", "queued", "review", "dry_run_ok"])
+def test_a_ready_job_can_be_marked_applied_by_hand(tmp_path: Path, status: str) -> None:
+    tracker = JobTracker(tmp_path / "t.db")  # no list was ever made here, so there is no approval table yet
+    job_id, _ = tracker.upsert_discovered_job("naukri", "https://naukri.example/job/9", "AI Engineer", "Acme")
+    tracker.update_status(job_id, status, notes="Form filled")
+    tracker.approve_jobs([job_id])
+
+    mark_applied_by_hand(tracker, job_id)
+
+    job = tracker.get_job(job_id)
+    assert (job["status"], job["notes"], job["approved"]) == ("applied", "Applied by hand (was: Form filled)", 0)
+    assert [r["outcome"] for r in applied_with_outcomes(tracker)] == ["pending"]  # not "unverified"
+
+
+@pytest.mark.parametrize("fields", [{"notes": "NOT verified: Submit was clicked"}, {"resume_sent": "cv.pdf"}])
+def test_a_ready_job_that_may_have_been_sent_is_still_refused(tmp_path: Path, fields: dict) -> None:
+    tracker = JobTracker(tmp_path / "t.db")
+    job_id, _ = tracker.upsert_discovered_job("naukri", "https://naukri.example/job/9", "AI Engineer", "Acme")
+    tracker.update_status(job_id, "queued")
+    tracker.set_fields(job_id, **fields)
+    before = tracker.get_job(job_id)
+
+    with pytest.raises(ValueError, match="may already have been sent"):
+        mark_applied_by_hand(tracker, job_id)
+    assert tracker.get_job(job_id) == before
 
 
 def test_cli_mark_applied_then_outcome(tmp_path: Path, monkeypatch, capsys) -> None:

@@ -17,8 +17,18 @@ personal:
   linkedin_url: "FILL_ME"
   github_url: "FILL_ME"
   portfolio_url: "FILL_ME"
+  date_of_birth: "FILL_ME"  # YYYY-MM-DD, only used where a form asks
 
 experience:
+  employment_status: "FILL_ME"  # e.g. Fresher / Employed / Freelancer
+  current_title: "FILL_ME"
+  current_employer: "FILL_ME"
+  currently_employed: "FILL_ME"  # Yes / No
+  current_since: "FILL_ME"  # e.g. 2023-01
+  full_time_years: "FILL_ME"
+  freelance_years: "FILL_ME"
+  # tool_years:
+  #   "Git": 1
   total_years: "FILL_ME"  # whole years, e.g. 0
   relevant_years: "FILL_ME"
   python_years: "FILL_ME"
@@ -32,6 +42,7 @@ experience:
   #   "SQL": {years: 1, last_used: 2025}
 
 compensation:
+  expected_usd: "FILL_ME"  # yearly, for roles that pay in USD
   current_ctc_lpa: "FILL_ME"
   expected_ctc_lpa: "FILL_ME"  # a number, or Negotiable
   current_ctc_inr: "FILL_ME"
@@ -54,11 +65,18 @@ logistics:
   comfortable_hybrid: "FILL_ME"  # Yes / No
   comfortable_onsite: "FILL_ME"  # Yes / No
   onsite_ok_cities: ""  # e.g. "Hyderabad": answers "yes" to on-site questions naming these cities
+  us_visa_sponsorship_needed: "FILL_ME"  # Yes / No
+  tick_data_and_recruitment_consent: "FILL_ME"  # Yes lets the engine tick data and recruitment consent boxes
+  accept_service_agreement_up_to_years: "FILL_ME"  # longest bond you accept, 0 for none
   # Wellfound asks these two about the US. Unset, they are left for you.
   # require_us_visa_sponsorship: "Yes"
   # work_authorization_us: "No"
 
 education:
+  tenth_percentage: "FILL_ME"
+  twelfth_percentage: "FILL_ME"
+  graduation_cgpa: "FILL_ME"
+  # graduated: "Yes"   # say Yes only once your degree is complete
   highest_degree: "FILL_ME"
   branch_of_study: "FILL_ME"
   graduation_year: "FILL_ME"

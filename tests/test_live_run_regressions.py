@@ -34,7 +34,7 @@ REAL_BADGE = PROMO.replace("Apply now\n", "") + "\nActivity on Internshala\nHiri
     [
         (PROMO, False),
         (REAL_BADGE, True),
-        ("Starlight\nOperations Executive\nApplied 2 hours ago\nAbout the job", True),
+        ("Starbridge\nOperations Executive\nApplied 2 hours ago\nAbout the job", True),
         ("You have already applied to this job.", True),
         ("Application submitted\nAbout the job", True),
         ("AI Engineer\nApply now\nAbout the job\nPeople who already applied liked it", False),
@@ -91,13 +91,13 @@ def test_internshala_adapter_skips_on_the_real_badge(tmp_path: Path) -> None:
 
 # ---------- 2. experience range in the URL ----------
 
-NAUKRI = "https://www.naukri.com/job-listings-generative-ai-engineer-mesh-dynamics-bengaluru-{lo}-to-{hi}-years-251126000234"
+NAUKRI = "https://www.naukri.com/job-listings-generative-ai-engineer-grid-sample-bengaluru-{lo}-to-{hi}-years-251126501234"
 
 
 def test_extract_url_min_years() -> None:
     assert extract_url_min_years(NAUKRI.format(lo=3, hi=8)) == 3.0
     assert extract_url_min_years(NAUKRI.format(lo=0, hi=1)) == 0.0
-    assert extract_url_min_years("https://www.linkedin.com/jobs/view/9000000005") is None
+    assert extract_url_min_years("https://www.linkedin.com/jobs/view/9000000103") is None
     assert extract_url_min_years("") is None
 
 
@@ -112,7 +112,7 @@ def _gemini(years: float = 0.0) -> MagicMock:
 def _job(lo: int, hi: int) -> dict:
     return {
         "title": "Generative AI Engineer",
-        "company": "Mesh Dynamics",
+        "company": "Grid Sample",
         "location": "Bengaluru",
         "description": "Develop GenAI applications and agentic workflows using Python, RAG and LangChain.",
         "url": NAUKRI.format(lo=lo, hi=hi),
@@ -162,7 +162,7 @@ def _login_page(url: str, password_visible: bool) -> MagicMock:
 @pytest.mark.parametrize(
     ("url", "password_visible", "expected"),
     [
-        ("https://vaultly.darwinbox.in/ms/candidatev2/main/auth/login", False, True),
+        ("https://acme.darwinbox.in/ms/candidatev2/main/auth/login", False, True),
         ("https://careers.acme.com/signin?next=/apply", False, True),
         ("https://careers.acme.com/jobs/123/apply", True, True),
         ("https://careers.acme.com/jobs/123/apply", False, False),
@@ -174,7 +174,7 @@ def test_looks_like_login_page(url: str, password_visible: bool, expected: bool)
 
 
 def test_external_login_page_goes_manual_and_is_never_filled() -> None:
-    page = _login_page("https://vaultly.darwinbox.in/ms/candidatev2/main/auth/login", password_visible=True)
+    page = _login_page("https://acme.darwinbox.in/ms/candidatev2/main/auth/login", password_visible=True)
     page.context = MagicMock(spec=[])
     page.frames = [page]
     trigger = MagicMock()
@@ -218,7 +218,7 @@ def test_another_jobs_badge_under_similar_jobs_does_not_count() -> None:
 
 
 def test_url_range_at_the_end_of_the_slug_wins_over_one_in_the_title() -> None:
-    url = "https://www.naukri.com/job-listings-ai-engineer-0-to-1-years-2025-batch-acme-nagpur-3-to-6-years-151226000538"
+    url = "https://www.naukri.com/job-listings-ai-engineer-0-to-1-years-2025-batch-acme-nagpur-3-to-6-years-900000000104"
     assert extract_url_min_years(url) == 3.0
     assert extract_url_min_years(url.replace("years", "Years")) == 3.0
 
@@ -288,10 +288,10 @@ def test_executive_titles_are_senior_whatever_list_config_supplies(title, senior
 @pytest.mark.parametrize(
     ("title", "description", "relevant"),
     [
-        ("AI Trainer_Campus Cohort", "Teach AI to students", False),
+        ("AI Trainer_College Model", "Teach AI to students", False),
         ("SEO & GEO Specialist - AI Search Optimization", "Rank content", False),
         ("AI Telecaller", "Call leads", False),
-        ("School Lab Assistant", "Skills: Agentic AI", False),
+        ("Computer Lab Assistant", "Skills: Agentic AI", False),
         ("Software Engineer", "Maintain billing services in Java. " * 30 + "Skills: Agentic AI", False),  # one passing mention
         ("Software Engineer", "Skills: Agentic AI", True),  # a search-card snippet: judged again on the full posting
         ("Software Engineer", "Build RAG pipelines with LangChain", True),
@@ -304,14 +304,14 @@ def test_ai_relevance_needs_an_engineering_role_not_just_the_word_ai(title, desc
 
 
 def test_mass_intake_ngo_internship_is_skipped_before_scoring():
-    assert is_mass_intake_ngo_internship("Example Foundation\nNGO", NGO_POSTING)[0] is True
-    assert is_mass_intake_ngo_internship("Example Foundation", NGO_POSTING)[0] is False  # no NGO badge
+    assert is_mass_intake_ngo_internship("She Can Foundation\nNGO", NGO_POSTING)[0] is True
+    assert is_mass_intake_ngo_internship("She Can Foundation", NGO_POSTING)[0] is False  # no NGO badge
     assert is_mass_intake_ngo_internship("Small Trust\nNGO", "Number of openings\n2\n")[0] is False
     # "candidates hired" is the organisation's lifetime total, not this posting's intake.
     assert is_mass_intake_ngo_internship("Big Trust\nNGO", "Number of openings\n1\n166243 candidates hired")[0] is False
 
     gemini = _gemini(0.0)
-    job = {"title": "Artificial Intelligence (AI)", "company": "Example Foundation\nNGO", "location": "Remote",
+    job = {"title": "Artificial Intelligence (AI)", "company": "She Can Foundation\nNGO", "location": "Remote",
            "url": "https://internshala.com/internship/detail/x", "description": NGO_POSTING}
     decision = evaluate_job(job=job, profile=SAMPLE_PROFILE, gemini=gemini, config=copy.deepcopy(BASE_CONFIG))
     assert decision.status == "skipped" and decision.skip_category == "volunteer_internship"
@@ -404,6 +404,6 @@ def test_requeue_leaves_refusals_hard_blocks_kits_and_over_tried_jobs_alone():
     tracker = MagicMock()
     tracker.list_manual_jobs.return_value = rows
     answerer = MagicMock()
-    answerer.answer_question.return_value = "Jaipur"  # every question "resolves", as the city mapping did
+    answerer.answer_question.return_value = "Mysuru"  # every question "resolves", as the city mapping did
     assert _engine.requeue_resolved_manual_jobs(tracker, answerer, max_attempts=3) == 1
     assert [c.kwargs["job_id"] for c in tracker.update_status.call_args_list] == [5]

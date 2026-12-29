@@ -64,7 +64,7 @@ def test_dry_run_autopilot_makes_zero_uploads_edits_submits_or_emails(tmp_path: 
     (data_dir / "profile.json").write_text(
         json.dumps(
             {
-                "name": "Asha Rani Verma",
+                "name": "Asha Devi Rao",
                 "skills": ["Python", "SQL"],
                 "_resume_sha256": compute_file_sha256(resume_path),
             }

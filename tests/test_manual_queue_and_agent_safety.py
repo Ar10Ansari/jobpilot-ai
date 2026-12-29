@@ -174,9 +174,9 @@ def test_manual_queue_respects_experience_and_leaves_apply_by_hand_rows_alone(tm
         tracker.update_status(job_id=job_id, status="manual", notes="External ATS")
         return job_id
 
-    senior = _row("genai-engineer-acme-nagpur-5-to-10-years-020426000721", "SeniorCo")
-    two = _row("ai-engineer-beta-nagpur-2-to-5-years-020426000722", "TwoCo")
-    kit = _row("ai-engineer-gamma-nagpur-0-to-1-years-020426000723", "KitCo")
+    senior = _row("genai-engineer-acme-nagpur-5-to-10-years-900000000105", "SeniorCo")
+    two = _row("ai-engineer-beta-nagpur-2-to-5-years-020426508722", "TwoCo")
+    kit = _row("ai-engineer-gamma-nagpur-0-to-1-years-020426508723", "KitCo")
     tracker.set_fields(kit, lane="you_apply")
 
     calls: list[tuple[str, bool]] = []
@@ -193,7 +193,7 @@ def test_manual_queue_respects_experience_and_leaves_apply_by_hand_rows_alone(tm
          patch("jobpilot.engine.extract_visible_recruiter_email", return_value=""), \
          patch("jobpilot.engine.random_delay"), \
          patch.object(AIBrowserAgent, "apply_on_page", side_effect=fake_apply):
-        run_manual_queue(cfg, live=True, review=False, respect_active_hours=False, gemini=MagicMock())
+        run_manual_queue(cfg, live=True, respect_active_hours=False, gemini=MagicMock())
 
     companies = [c for c, _ in calls]
     # 5-10 years: never opened, skipped for experience.
@@ -207,5 +207,5 @@ def test_manual_queue_respects_experience_and_leaves_apply_by_hand_rows_alone(tm
     # Apply-by-hand rows are yours; the agent does not get them back.
     assert "KitCo" not in companies
     assert tracker.get_job(kit)["status"] == "manual"
-    # Ordinary rows still go through.
-    assert ("Co1", True) in calls
+    # Ordinary rows are filled too, and nothing at all is submitted from here.
+    assert ("Co1", False) in calls and not any(live for _, live in calls)

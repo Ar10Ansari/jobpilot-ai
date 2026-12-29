@@ -1,0 +1,109 @@
+{% macro token(csrf) %}<input type="hidden" name="csrf_token" value="{{ csrf }}">{% endmacro %}
+
+{% macro link(url, text) %}
+{% set href = url|safe_url %}
+{% if href %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ text|clean }}</a>{% else %}<span>{{ text|clean }}</span> <span class="quiet">(no safe link)</span>{% endif %}
+{% endmacro %}
+
+{% macro job_head(job, level=3) %}
+<h{{ level }} class="job-title">{{ link(job.url, job.title) }}</h{{ level }}>
+<p class="quiet">{{ job.company|clean or 'Company not named' }} &middot; {{ (job.site or job.platform)|site }} &middot; {{ job.location|clean or 'Place not given' }}{% if job.score is not none %} &middot; <span class="keep">Score {{ job.score }}</span>{% endif %}</p>
+{% endmacro %}
+
+{% macro by_hand(id, title, csrf, today, text, back, where) %}
+  <details><summary>{{ text }}</summary>
+    <form method="post" action="/applied-by-hand" class="row confirm">
+      {{ token(csrf) }}
+      <input type="hidden" name="job_id" value="{{ id }}">
+      <input type="hidden" name="{{ back }}" value="{{ where }}">
+      <label for="day-{{ id }}">Sent on</label>
+      <input type="date" id="day-{{ id }}" name="day" value="{{ today }}" max="{{ today }}" required>
+      <button type="submit" name="sure" value="yes" aria-label="Yes, {{ title|clean }} was sent">Yes, it was sent</button>
+      <span class="quiet">It then counts as applied, leaves this list and is not sent for you. This page cannot undo it.</span>
+    </form>
+  </details>
+{% endmacro %}
+
+{% macro needs_card(job, csrf, max_attempts, kinds, today, kind='', level=3) %}
+<li class="card" id="job-{{ job.id }}">
+  {{ job_head(job, level) }}
+  {% if job.unconfirmed %}
+  <p class="warn"><strong>Check first, do not apply again.</strong> This may already have been sent. Look on the site or in your email. It is never tried again by itself.</p>
+  {% elif job.question %}
+  <form method="post" action="/answer-manual" class="answer">
+    {{ token(csrf) }}
+    <input type="hidden" name="job_id" value="{{ job.id }}">
+    <input type="hidden" name="question" value="{{ job.missing_question }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <label for="answer-{{ job.id }}">{{ job.question|clean }}</label>
+    {% if job.options %}<p class="quiet" id="options-{{ job.id }}">The form offers: {{ job.options|join(' / ')|clean }}</p>{% endif %}
+    <div class="row">
+      <input type="text" id="answer-{{ job.id }}" name="answer" maxlength="5000" autocomplete="off" required {% if job.options %}aria-describedby="options-{{ job.id }}"{% endif %}>
+      <button type="submit">Save answer</button>
+    </div>
+  </form>
+  {% elif job.reason %}
+  <p class="long">{{ job.reason|clean }}</p>
+  {% elif job.missing_question %}
+  <p>The form asked something that could not be read. Open the job to see it.</p>
+  {% elif not kind %}
+  <p>{{ kinds[job.kind][1] }}</p>
+  {% endif %}
+  {% if job.kit %}
+  <p class="files">Prepared for you:
+    {% for what, name in [('cv', 'CV'), ('letter', 'Letter'), ('notes', 'Notes and saved answers')] if what in job.kit %}
+    <a href="/kit/{{ job.id }}/{{ what }}" target="_blank" rel="noopener">{{ name }}</a>
+    {% endfor %}
+  </p>
+  {% endif %}
+  {% if job.company_url and job.company_url|safe_url %}<p>{{ link(job.company_url, 'Company page') }}</p>{% endif %}
+  {% if job.tries_used_up %}
+  <form method="post" action="/reset-tries" class="row">
+    {{ token(csrf) }}
+    <input type="hidden" name="job_id" value="{{ job.id }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <span>Tries used up{% if job.question %}. Your answer gives them back.{% endif %}</span>
+    {% if not job.question %}<button type="submit">Give tries back</button>{% endif %}
+  </form>
+  {% endif %}
+  {% if job.yours %}{{ by_hand(job.id, job.title, csrf, today, 'I checked, it was sent' if job.unconfirmed else 'I applied by hand', 'kind', kind) }}{% endif %}
+  {% if job.notes and (job.unconfirmed or job.notes != job.reason) %}
+  <details><summary>What happened</summary>
+    <p class="long">{{ job.notes|clean }}</p>
+    <p class="quiet">Job {{ job.id }}{% if not job.unconfirmed %}, tried {{ job.attempts }} of {{ max_attempts }} times{% endif %}</p>
+  </details>
+  {% endif %}
+</li>
+{% endmacro %}
+
+{% macro job_table(jobs, status_names, unproven, caption) %}
+<table class="stack">
+  <caption class="hide">{{ caption }}</caption>
+  <thead><tr><th scope="col">Job</th><th scope="col">Site</th><th scope="col">Place</th><th scope="col">Score</th><th scope="col">Experience</th><th scope="col">State</th><th scope="col">Recruiter</th><th scope="col">Note</th></tr></thead>
+  <tbody>
+    {% for job in jobs %}
+    {% set note = (job.notes or job.match_reason)|clean %}
+    <tr>
+      <th scope="row">{{ link(job.url, job.title) }}<span class="quiet block">{{ job.company|clean or 'Company not named' }}</span></th>
+      <td data-label="Site">{{ job.platform|site }}</td>
+      <td data-label="Place">{{ job.location|clean or '-' }}</td>
+      <td data-label="Score">{{ job.score if job.score is not none else '-' }}</td>
+      <td data-label="Experience">{% if job.years_required is not none %}{{ '%g'|format(job.years_required) }} year{{ 's' if job.years_required != 1 }}{% else %}-{% endif %}</td>
+      <td data-label="State"><span class="tag {{ job.status }}">{% if job.status == 'applied' and unproven(job) %}Applied, unverified{% else %}{{ status_names.get(job.status, job.status) }}{% endif %}</span></td>
+      <td data-label="Recruiter" class="long">{{ job.recruiter_email|clean or '-' }}</td>
+      <td data-label="Note" class="note">{% if note|length > 90 %}<details><summary>{{ note[:80] }}...</summary><p class="long">{{ note }}</p></details>{% else %}<span class="long">{{ note or '-' }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endmacro %}
+
+{% macro pager(page, last, values) %}
+{% if last > 1 %}
+<nav class="pager" aria-label="More pages">
+  {% if page > 1 %}<a href="{{ url_for('index', page=page - 1, **values) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ last }}</span>
+  {% if page < last %}<a href="{{ url_for('index', page=page + 1, **values) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

@@ -127,14 +127,14 @@ def test_resume_script_reads_internshalas_hidden_fields(page):
       <div id="career_objective_9_description">Ships AI.</div>
       <div id="resume-job"><div id="experience_container_7">
         <input type=hidden id="experience_type_job_7" value="job"><input type=hidden id="experience_designation_job_7" value="Freelancer">
-        <input type=hidden id="experience_organization_job_7" value="Self-employed"><input type=hidden id="experience_start_date_job_7" value="2024-04-01">
+        <input type=hidden id="experience_organization_job_7" value="Self-employed"><input type=hidden id="experience_start_date_job_7" value="2022-11-01">
         <input type=hidden id="experience_is_on_going_job_7" value="1"></div></div>
-      <div id="resume-project"><div id="project_container_3"><input type=hidden id="project_title_3" value="Roomly"><input type=hidden id="project_start_date_3" value="2025-02"></div></div>
+      <div id="resume-project"><div id="project_container_3"><input type=hidden id="project_title_3" value="Roomly"><input type=hidden id="project_start_date_3" value="2025-08"></div></div>
       <input type=hidden id="work_sample_resume_github" value="https://github.com/asha">""")
     got = page.evaluate(internshala_mod._RESUME_JS)
     assert got["ready"] and got["objective"] == "Ships AI." and got["skills"] == ["Python"] and got["open_modals"] == []
     job = got["experience"][0]
-    assert (job["designation"], job["organization"], job["start"], job["ongoing"]) == ("Freelancer", "Self-employed", "2024-04-01", True)
+    assert (job["designation"], job["organization"], job["start"], job["ongoing"]) == ("Freelancer", "Self-employed", "2022-11-01", True)
     assert got["projects"][0]["title"] == "Roomly" and got["links"] == {"github": "https://github.com/asha", "portfolio": ""}
 
 

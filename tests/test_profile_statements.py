@@ -13,8 +13,8 @@ import pytest
 from jobpilot.platforms.naukri import NaukriAdapter, _it_skill_years
 from jobpilot.platforms.wellfound import WellfoundAdapter
 from jobpilot.profile_optimizer import ProfileAuditReport, ProfileCopy, optimize_and_fill_profiles
-from test_profile_page_scripts import browser  # noqa: F401  (fixture)
-from test_streaming_and_profiles import _make_config
+from tests.test_profile_page_scripts import browser  # noqa: F401  (fixture)
+from tests.test_streaming_and_profiles import _make_config
 
 
 def _radios(name: str, values: list[str], checked: str = "") -> str:

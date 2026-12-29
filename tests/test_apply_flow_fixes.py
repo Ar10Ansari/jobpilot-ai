@@ -77,7 +77,7 @@ def test_external_dry_run_fills_form_but_never_submits() -> None:
 
 
 def test_platform_for_url() -> None:
-    assert _platform_for_url("https://www.linkedin.com/jobs/view/9000000005/") == "linkedin"
+    assert _platform_for_url("https://www.linkedin.com/jobs/view/9000000103/") == "linkedin"
     assert _platform_for_url("https://internshala.com/job/detail/x") == "internshala"
     assert _platform_for_url("https://careers.acme.com/job/1") == "external"
 
@@ -102,6 +102,7 @@ def test_apply_url_refuses_to_reapply_and_never_touches_profile(tmp_path: Path) 
 
 def test_apply_url_dry_run_uses_given_resume_as_is(tmp_path: Path) -> None:
     cfg = _build_workspace(tmp_path)
+    cfg["platforms"]["linkedin"]["enabled"] = True  # a switched-off site is never run
     custom = tmp_path / "custom.pdf"
     custom.write_bytes(b"%PDF-1.4\n%custom\n")
     profile_file = tmp_path / "data" / "profile.json"

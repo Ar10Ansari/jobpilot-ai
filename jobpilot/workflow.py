@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from jobpilot.logger import get_logger
-from jobpilot.tracker import JobTracker
+from jobpilot.matcher import strip_site_footer
+from jobpilot.tracker import MAX_TOTAL_ATTEMPTS, JobTracker, is_unconfirmed
 
 logger = get_logger("workflow")
 
@@ -82,7 +83,7 @@ def page_says_you_applied(body: str) -> bool:
 _HARD_BLOCK_TOKENS = (
     "captcha", "anti-bot", "requires login", "account creation", "login/onboarding", "safety stop",
     # Submit may have gone through: only you can check that, and a retry could apply twice.
-    "not verified",
+    "not verified", "confirmation not detected", "confirmation text not detected",
 )
 # Failures worth another automatic attempt on a later run.
 _RETRYABLE_TOKENS = (
@@ -92,12 +93,27 @@ _RETRYABLE_TOKENS = (
     "timeout",
     "max steps",
     "submit button not found",
+    "apply button not found",
     "no recognizable",
-    "confirmation not detected",
     "ai agent error",
     "ai browser agent error",
     "runner error",
 )
+
+
+def keyword_scored(reason: object) -> bool:
+    """The AI scorer was not available, so words were counted instead."""
+    return str(reason or "").lower().startswith(("heuristic", "no ai/genai/llm stack keywords"))
+
+
+def is_retryable(notes: str, question: str = "") -> bool:
+    """Whether a later run takes this manual job again by itself: a passing fault, and nothing asked of you."""
+    if is_hard_blocked(notes):
+        return False
+    remark = is_page_remark(question)
+    if (question or "").strip() and not remark:
+        return False
+    return remark or any(tok in (notes or "").lower() for tok in _RETRYABLE_TOKENS)
 
 
 def workflow_cfg(config: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +122,7 @@ def workflow_cfg(config: dict[str, Any]) -> dict[str, Any]:
         "preflight": bool(cfg.get("preflight", True)),
         "review_lane": bool(cfg.get("review_lane", True)),
         "max_attempts": int(cfg.get("max_attempts", 3)),
+        "max_total_attempts": int(cfg.get("max_total_attempts", MAX_TOTAL_ATTEMPTS)),
         "retry_manual_per_run": int(cfg.get("retry_manual_per_run", 25)),
         "kits_dir": str(cfg.get("kits_dir", "data/manual_kits")),
     }
@@ -144,6 +161,7 @@ def extract_job_description(body: str) -> str:
             for stop in ("Set alert for similar jobs", "Similar jobs", "People also viewed", "About the company\n"):
                 if stop in tail:
                     tail = tail.split(stop, 1)[0].strip()
+            tail = strip_site_footer(tail)  # the site's fraud warning is not part of the posting
             if len(tail) > 80:
                 return tail[:8000]
     return ""
@@ -251,7 +269,46 @@ def build_manual_kit(
     return kit
 
 
-def requeue_retryable_manual_jobs(tracker: JobTracker, platform: str | None, max_attempts: int, limit: int) -> int:
+# "Page is blank" is a remark about the browser, once saved as if a form had asked it.
+_PAGE_REMARK_RE = re.compile(
+    r"^\W*(?:the )?(?:current )?(?:page|browser|no interactive elements)\b.*?"
+    r"(?:\bblank\b|\bempty\b|\bnot (?:\w+ ){0,2}loaded\b|\bfailed to load\b|\bmissing\b|^\W*no interactive elements\b)",
+    re.I | re.S,
+)
+
+
+def is_page_remark(question: str) -> bool:
+    """True for a remark about the state of the page: no answer of yours can settle it."""
+    text = (question or "").strip()
+    return not text.endswith("?") and bool(_PAGE_REMARK_RE.search(text))
+
+
+def requeue_job(tracker: JobTracker, job: dict[str, Any], why: str) -> bool:
+    """Put a manual job back in the queue, keeping what its earlier attempt said.
+
+    The site adapters read that history: a company-site hand-off, for one, must not be forgotten.
+    A job that may already have been sent (NOT verified) is refused.
+    """
+    earlier = " ".join(str(job.get("notes") or "").split())
+    if is_unconfirmed(earlier):
+        return False
+    tracker.record_first_failure(job["id"], earlier)
+    notes = f"{why} | was: {earlier[:400]}" if earlier else why
+    tracker.update_status(job_id=job["id"], status="queued", notes=notes, missing_question="")
+    return True
+
+
+def _used_up(job: dict[str, Any], max_attempts: int, max_total: int) -> bool:
+    return int(job.get("attempts") or 0) >= max_attempts or int(job.get("attempts_total") or 0) >= max_total
+
+
+def requeue_retryable_manual_jobs(
+    tracker: JobTracker,
+    platform: str | None,
+    max_attempts: int,
+    limit: int,
+    max_total_attempts: int = MAX_TOTAL_ATTEMPTS,
+) -> int:
     """Give manual jobs another go when their failure was a transient or since-fixed problem."""
     requeued = 0
     for job in tracker.list_manual_jobs(limit=500):
@@ -259,15 +316,15 @@ def requeue_retryable_manual_jobs(tracker: JobTracker, platform: str | None, max
             break
         if platform and job.get("platform") != platform.lower():
             continue
-        if (job.get("missing_question") or "").strip() or job.get("lane") == "you_apply":
+        question = (job.get("missing_question") or "").strip()
+        if job.get("lane") == "you_apply" or not is_retryable(job.get("notes") or "", question):
             continue
-        notes = job.get("notes") or ""
-        if is_hard_blocked(notes) or int(job.get("attempts") or 0) >= max_attempts:
+        # A lost tab once used up tries without trying anything: those are given back, once.
+        if _used_up(job, max_attempts, max_total_attempts) and not (
+            is_page_remark(question) and tracker.grant_tries(job["id"], question, max_total_attempts) is True
+        ):
             continue
-        if not any(tok in notes.lower() for tok in _RETRYABLE_TOKENS):
-            continue
-        tracker.update_status(job_id=job["id"], status="queued", notes=f"Auto-retry (was: {notes[:160]})")
-        requeued += 1
+        requeued += requeue_job(tracker, job, "Auto-retry")
     if requeued:
         logger.info("Re-queued %d retryable manual job(s)%s", requeued, f" on {platform}" if platform else "")
     return requeued
@@ -288,6 +345,6 @@ def open_questions(tracker: JobTracker, limit: int = 500) -> list[tuple[str, int
     counts: dict[str, int] = {}
     for job in tracker.list_manual_jobs(limit=limit):
         q = (job.get("missing_question") or "").strip()
-        if q:
+        if q and not is_page_remark(q):
             counts[q] = counts.get(q, 0) + 1
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))

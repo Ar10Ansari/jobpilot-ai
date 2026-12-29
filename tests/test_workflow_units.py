@@ -72,9 +72,9 @@ def test_form_answerer_defers_ai_answers_and_reuses_approved_ones() -> None:
     assert fa.ai_deferred == [question]
 
     fa.begin_job("allow")
-    with patch("jobpilot.forms.call_json_checked", return_value=FreeTextAnswer(answer="I built Roomly.", can_answer_from_profile=True)):
-        assert fa.answer_question(question) == "I built Roomly."
-    assert fa.ai_answers == [{"question": question, "answer": "I built Roomly."}]
+    with patch("jobpilot.forms.call_json_checked", return_value=FreeTextAnswer(answer="I built Nestaro.", can_answer_from_profile=True)):
+        assert fa.answer_question(question) == "I built Nestaro."
+    assert fa.ai_answers == [{"question": question, "answer": "I built Nestaro."}]
 
     fa.begin_job("defer", approved_answers={question: "Approved text"})
     assert fa.answer_question(question) == "Approved text"
@@ -107,14 +107,14 @@ def test_build_manual_kit_writes_resume_note_and_readme(tmp_path: Path) -> None:
         job={"id": 7, "title": "AI Engineer", "company": "Acme", "url": "https://acme.example/job", "description": "Build RAG."},
         resume_path=resume,
         cover_note="Hello Acme",
-        answers={"personal": {"city": "Jaipur"}},
+        answers={"personal": {"city": "Mysuru"}},
         reason="External site has CAPTCHA",
         root=tmp_path,
     )
     assert (kit / "resume.pdf").read_bytes() == b"%PDF-1.4"
     assert (kit / "cover_note.txt").read_text(encoding="utf-8") == "Hello Acme"
     readme = (kit / "README.md").read_text(encoding="utf-8")
-    assert "https://acme.example/job" in readme and "city: Jaipur" in readme and "Build RAG." in readme
+    assert "https://acme.example/job" in readme and "city: Mysuru" in readme and "Build RAG." in readme
 
 
 def test_requeue_retryable_manual_jobs_skips_blocked_and_exhausted(tmp_path: Path) -> None:

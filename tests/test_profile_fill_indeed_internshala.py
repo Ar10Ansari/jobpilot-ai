@@ -33,8 +33,8 @@ PROFILE = {
     "summary": "AI engineer who ships full-stack products. Builds RAG and LLM features with Python and LangChain.",
     "skills": ["Python", "LangChain", "LangGraph", "AWS S3", "Generative AI"],
     "links": ["linkedin.com/in/asha", "github.com/asha", "roomly.example.app", "github.com/asha/roomly"],
-    "projects": [{"name": "Roomly: Room Booking App", "description": "App for booking meeting rooms.", "highlights": ["Built the matching engine."], "tech_stack": ["React"]}],
-    "experience": [{"role": "Freelance AI Content Automation Specialist", "company": "Self-employed", "duration": "Apr 2024 \u2013 Present", "highlights": ["Produced AI-generated marketing assets using generative image models."]}],
+    "projects": [{"name": "Roomly: Recipe Marketplace", "description": "Marketplace for shared flats.", "highlights": ["Built the matching engine."], "tech_stack": ["React"]}],
+    "experience": [{"role": "Freelance AI Content Specialist", "company": "Self-employed", "duration": "Nov 2022 \u2013 Present", "highlights": ["Produced AI-generated illustrations using generative image models."]}],
 }
 CONFIG = {
     "search": {"roles": ["AI Engineer", "Generative AI Engineer", "LLM Engineer"]},
@@ -871,16 +871,16 @@ def test_indeed_old_field_names_are_reported_not_acted_on(tmp_path):
 
 # --- Internshala -----------------------------------------------------------------------------
 
-_JOB = {"type": "job", "designation": "Freelance AI Content Automation Specialist", "organization": "Self-employed", "profile": "Generative AI",
-        "start": "2024-04-01", "end": "", "ongoing": True}
-_PROJECT = {"title": "Roomly: Room Booking App", "start": "2025-02", "end": "2026-11", "link": "https://roomly.example.app", "ongoing": False}
+_JOB = {"type": "job", "designation": "Freelance AI Content Specialist", "organization": "Self-employed", "profile": "Generative AI",
+        "start": "2022-11-01", "end": "", "ongoing": True}
+_PROJECT = {"title": "Roomly: Recipe Marketplace", "start": "2025-08", "end": "2026-11", "link": "https://roomly.example.app", "ongoing": False}
 
 
 class FakeInternshala(_FakeSite):
     def __init__(self, **state: Any) -> None:
         super().__init__()
         self.s: dict[str, Any] = {
-            "signed_in": True, "objective": "AI engineer who ships.", "education": ["B.Sc. Computer Science | Example University | 2019 - 2023"],
+            "signed_in": True, "objective": "AI engineer who ships.", "education": ["B.Sc. Physics | Example University | 2020 - 2024"],
             "experience": [dict(_JOB)], "trainings": [{"name": "Data Science", "organization": "Example Academy", "start": "2025-10-01", "end": "", "ongoing": True}],
             "projects": [dict(_PROJECT)], "skills": ["Python", "LangChain", "Amazon S3", "Generative AI Development", "MS-Excel"],
             "links": {"github": "https://github.com/asha", "portfolio": "https://roomly.example.app"},
@@ -1012,14 +1012,14 @@ def _fill_internshala(page: FakeInternshala, **kwargs: Any) -> tuple[bool, str]:
 
 
 def test_internshala_texts_dates_and_links_come_from_the_profile():
-    assert internshala_mod.parse_duration("Apr 2024 \u2013 Present") == ("2024-04", "", True)
-    assert internshala_mod.parse_duration("February 2025 - Nov. 2026") == ("2025-02", "2026-11", False)
+    assert internshala_mod.parse_duration("Nov 2022 \u2013 Present") == ("2022-11", "", True)
+    assert internshala_mod.parse_duration("August 2025 - Nov. 2026") == ("2025-08", "2026-11", False)
     assert internshala_mod.parse_duration("2024") == ("", "", False)
     assert internshala_mod.github_profile_link(PROFILE) == "https://github.com/asha"  # the profile, not the repository
     assert internshala_mod.project_key(PROFILE["projects"][0]) == "Roomly"
     assert internshala_mod.project_link(PROFILE["projects"][0], PROFILE) == "https://roomly.example.app"
     assert internshala_mod.project_link({"name": "Other Thing"}, PROFILE) == ""
-    assert internshala_mod.job_profile_label("Freelance AI Content Automation Specialist", ["used generative image models"]) == "Generative AI"
+    assert internshala_mod.job_profile_label("Freelance AI Content Specialist", ["used generative image models"]) == "Generative AI"
     assert internshala_mod.job_profile_label("Freelance Illustrator") == "Illustrator"
     long_text = "First sentence is here. " * 30
     cut = internshala_mod.cut_text(long_text, 300)
@@ -1034,8 +1034,8 @@ def test_internshala_texts_dates_and_links_come_from_the_profile():
 def test_internshala_read_gives_sections():
     profile = InternshalaAdapter().read_profile(FakeInternshala())
     assert profile["logged_in"] is True and profile["objective"] == "AI engineer who ships."
-    assert profile["experience"][0]["designation"] == "Freelance AI Content Automation Specialist"
-    assert profile["projects"][0]["title"] == "Roomly: Room Booking App" and len(profile["skills"]) == 5
+    assert profile["experience"][0]["designation"] == "Freelance AI Content Specialist"
+    assert profile["projects"][0]["title"] == "Roomly: Recipe Marketplace" and len(profile["skills"]) == 5
     assert profile["links"] == {"github": "https://github.com/asha", "portfolio": "https://roomly.example.app"}
     lines = describe_profile_sections("internshala", profile)
     assert any(line.startswith("Skills (5): Python") for line in lines) and any("Roomly" in line for line in lines)
@@ -1132,9 +1132,9 @@ def test_internshala_symbols_keep_skills_apart():
 
 
 def test_internshala_same_job_under_another_title_is_not_added_twice():
-    page = FakeInternshala(experience=[dict(_JOB, designation="AI Content Automation Specialist")])
+    page = FakeInternshala(experience=[dict(_JOB, designation="AI Image Generation Specialist")])
     ok, message = _fill_internshala(page, fields=["experience"])
-    assert ok is False and page.clicks == [] and "job Freelance AI Content Automation Specialist" in message.split("skipped")[0]
+    assert ok is False and page.clicks == [] and "job Freelance AI Content Specialist" in message.split("skipped")[0]
 
     unnamed = dict(PROFILE, experience=[{"role": "Data Intern", "duration": "Jan 2024 - Mar 2024"}])
     page = FakeInternshala(experience=[])
@@ -1153,7 +1153,7 @@ def test_internshala_text_with_symbols_reaches_the_form_and_a_wrong_month_does_n
     pick = page.on_select
     page.on_select = lambda sel, value: pick(sel, "0" if "month" in sel else value)  # the month choice is lost
     ok, message = _fill_internshala(page, fields=["experience"])
-    assert ok is False and "month of 2024-04 was not taken" in message and page.s["experience"] == [] and page.modals == []
+    assert ok is False and "month of 2022-11 was not taken" in message and page.s["experience"] == [] and page.modals == []
 
 
 def test_internshala_adds_a_missing_job_from_the_profile():
@@ -1161,8 +1161,8 @@ def test_internshala_adds_a_missing_job_from_the_profile():
     ok, message = _fill_internshala(page, fields=["experience"])
     assert ok is True, message
     job = page.s["experience"][0]
-    assert (job["designation"], job["organization"], job["profile"]) == ("Freelance AI Content Automation Specialist", "Self-employed", "Generative AI")
-    assert job["start"] == "2024-04-01" and job["ongoing"] is True and job["remote"] is True and job["end"] == ""
+    assert (job["designation"], job["organization"], job["profile"]) == ("Freelance AI Content Specialist", "Self-employed", "Generative AI")
+    assert job["start"] == "2022-11-01" and job["ongoing"] is True and job["remote"] is True and job["end"] == ""
     assert job["description"] == PROFILE["experience"][0]["highlights"][0]
 
 
@@ -1180,13 +1180,13 @@ def test_internshala_does_not_invent_dates_or_a_location():
 
 
 def test_internshala_adds_a_missing_project_when_the_profile_gives_its_dates():
-    dated = dict(PROFILE, projects=[dict(PROFILE["projects"][0], duration="Feb 2025 - Nov 2026")])
+    dated = dict(PROFILE, projects=[dict(PROFILE["projects"][0], duration="Aug 2025 - Nov 2026")])
     page = FakeInternshala(projects=[])
     ok, message = _fill_internshala(page, fields=["projects"], profile=dated)
     assert ok is True, message
     project = page.s["projects"][0]
-    assert (project["title"], project["start"], project["end"]) == ("Roomly: Room Booking App", "2025-02", "2026-11")
-    assert project["link"] == "https://roomly.example.app" and project["description"].startswith("App for booking meeting rooms.")
+    assert (project["title"], project["start"], project["end"]) == ("Roomly: Recipe Marketplace", "2025-08", "2026-11")
+    assert project["link"] == "https://roomly.example.app" and project["description"].startswith("Marketplace for shared flats.")
 
 
 def test_internshala_adds_missing_links_and_keeps_the_ones_that_are_there():

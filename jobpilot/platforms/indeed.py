@@ -23,6 +23,7 @@ from jobpilot.matcher import (
 )
 from jobpilot.platforms.base import (
     ApplyResult,
+    DiscoveryBudget,
     JobPosting,
     PlatformAdapter,
     click_checked,
@@ -33,12 +34,31 @@ from jobpilot.platforms.base import (
     upload_through_chooser,
 )
 from jobpilot.platforms.external_apply import apply_on_external_site
-from jobpilot.safety import check_page_safety
+from jobpilot.platforms.internshala import (
+    UnclearQuestionError,
+    attach_cv,
+    box_question,
+    claim_question,
+    fill_box,
+    limit_result,
+    number_only,
+    open_form,
+    require_no_empty_box,
+    require_step_button,
+    submit_and_confirm,
+)
+from jobpilot.safety import CaptchaOrBlockError, check_page_safety, is_lost_tab_error
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
 from jobpilot.workflow import page_says_you_applied
 
 logger = get_logger("platforms.indeed")
+
+# The boxes of an Indeed Apply step that take typed text.
+_INDEED_BOXES = "textarea, input" + "".join(
+    f':not([type="{kind}"])'
+    for kind in ("hidden", "file", "checkbox", "radio", "search", "submit", "button", "image", "reset")
+)
 
 
 def build_indeed_search_url(role: str, location: str, page_num: int = 1) -> str:
@@ -327,84 +347,79 @@ class IndeedAdapter(PlatformAdapter):
     ) -> Iterator[JobPosting]:
         exclude_title_terms = get_exclude_title_terms(config)
         senior_keywords = keywords_not_asked_for(DEFAULT_SENIOR_TITLE_KEYWORDS, config)
-        target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 2)))
         known_hashes = set(config.get("_known_url_hashes") or ())
-        yielded_count = 0
+        budget = DiscoveryBudget.of(config)
         seen_urls: set[str] = set()
+        ended: set[tuple[str, str]] = set()  # searches that had no more jobs on an earlier page
 
-        for role in roles:
-            if yielded_count >= target_candidates:
-                break
-            for location in locations:
-                if yielded_count >= target_candidates:
+        for page_num, role, location in budget.searches(roles, locations, max_pages):
+            if (role, location) in ended:
+                continue
+            search_url = build_indeed_search_url(role, location, page_num=page_num)
+            logger.info("Indeed search (p%d): %s | %s -> %s", page_num, role, location, search_url)
+            page.goto(search_url, wait_until="domcontentloaded")
+            time.sleep(2.5)
+            check_page_safety(page, self.platform)
+
+            cards = page.locator('a[data-jk], a.jcs-JobTitle')
+            total_cards = cards.count()
+            if not isinstance(total_cards, int) or total_cards == 0:
+                ended.add((role, location))
+                continue
+            candidates: list[tuple[str, str]] = []
+            for idx in range(min(total_cards, max(max_jobs_per_query * 3, 60))):
+                el = cards.nth(idx)
+                jk = (el.get_attribute("data-jk") or "").strip()
+                href = (el.get_attribute("href") or "").strip()
+                if not jk and "jk=" in href:
+                    jk = href.split("jk=", 1)[1].split("&", 1)[0]
+                if not jk:
+                    continue
+                job_url = f"https://in.indeed.com/viewjob?jk={jk}"
+                if job_url in seen_urls or compute_url_hash(job_url) in known_hashes:
+                    continue
+                title = next((ln.strip() for ln in (el.inner_text(timeout=800) or "").splitlines() if ln.strip()), "")
+                if not title or find_excluded_title_term(title, exclude_title_terms) or is_senior_title(title, senior_keywords):
+                    continue
+                seen_urls.add(job_url)
+                if not budget.title_ok(title):
+                    continue
+                candidates.append((job_url, title))
+                if len(candidates) >= max_jobs_per_query:
                     break
-                for page_num in range(1, max_pages + 1):
-                    if yielded_count >= target_candidates:
-                        break
-                    search_url = build_indeed_search_url(role, location, page_num=page_num)
-                    logger.info("Indeed search (p%d): %s | %s -> %s", page_num, role, location, search_url)
-                    page.goto(search_url, wait_until="domcontentloaded")
-                    time.sleep(2.5)
+
+            logger.info("Indeed found %d candidate links for %s / %s (p%d)", len(candidates), role, location, page_num)
+            for job_url, card_title in candidates:
+                if budget.done:
+                    break
+                try:
+                    page.goto(job_url, wait_until="domcontentloaded")
+                    time.sleep(1.5)
                     check_page_safety(page, self.platform)
-
-                    cards = page.locator('a[data-jk], a.jcs-JobTitle')
-                    total_cards = cards.count()
-                    if not isinstance(total_cards, int) or total_cards == 0:
-                        break
-                    candidates: list[tuple[str, str]] = []
-                    for idx in range(min(total_cards, max_jobs_per_query * 3)):
-                        el = cards.nth(idx)
-                        jk = (el.get_attribute("data-jk") or "").strip()
-                        href = (el.get_attribute("href") or "").strip()
-                        if not jk and "jk=" in href:
-                            jk = href.split("jk=", 1)[1].split("&", 1)[0]
-                        if not jk:
-                            continue
-                        job_url = f"https://in.indeed.com/viewjob?jk={jk}"
-                        title = (el.inner_text(timeout=800) or "").strip().splitlines()[0].strip() if el.inner_text(timeout=800) else ""
-                        if not title or job_url in seen_urls or compute_url_hash(job_url) in known_hashes:
-                            continue
-                        excl = find_excluded_title_term(title, exclude_title_terms)
-                        if excl or is_senior_title(title, senior_keywords):
-                            continue
-                        seen_urls.add(job_url)
-                        candidates.append((job_url, title))
-                        if len(candidates) >= max_jobs_per_query:
-                            break
-
-                    logger.info("Indeed found %d candidate links for %s / %s (p%d)", len(candidates), role, location, page_num)
-                    for job_url, card_title in candidates:
-                        if yielded_count >= target_candidates:
-                            break
-                        try:
-                            page.goto(job_url, wait_until="domcontentloaded")
-                            time.sleep(1.5)
-                            check_page_safety(page, self.platform)
-                            title = self._first_text(page, ["h1.jobsearch-JobInfoHeader-title", "h1", "h2"]) or card_title
-                            excl_full = find_excluded_title_term(title, exclude_title_terms)
-                            if excl_full:
-                                continue
-                            company = self._first_text(page, ['[data-testid="inlineHeader-companyName"]', '[data-company-name="true"]'])
-                            loc_text = self._first_text(page, ['[data-testid="inlineHeader-companyLocation"]']) or location
-                            desc = self._first_text(page, ["#jobDescriptionText", "main", "body"])
-                            if not title:
-                                continue
-                            yielded_count += 1
-                            yield JobPosting(
-                                platform=self.platform,
-                                url=job_url,
-                                title=title.strip(),
-                                company=company.strip(),
-                                location=loc_text.strip()[:120],
-                                description=desc.strip(),
-                                recruiter_email=extract_recruiter_email(desc),
-                            )
-                        except Exception as exc:
-                            if exc.__class__.__name__ == "CaptchaOrBlockError":
-                                raise
-                            logger.warning("Failed reading Indeed job %s: %s", job_url, exc)
-                            continue
+                    title = self._first_text(page, ["h1.jobsearch-JobInfoHeader-title", "h1", "h2"]) or card_title
+                    if find_excluded_title_term(title, exclude_title_terms):
+                        budget.opened += 1
+                        continue
+                    company = self._first_text(page, ['[data-testid="inlineHeader-companyName"]', '[data-company-name="true"]'])
+                    loc_text = self._first_text(page, ['[data-testid="inlineHeader-companyLocation"]']) or location
+                    desc = self._first_text(page, ["#jobDescriptionText", "main", "body"])
+                    posting = JobPosting(
+                        platform=self.platform,
+                        url=job_url,
+                        title=title.strip(),
+                        company=company.strip(),
+                        location=loc_text.strip()[:120],
+                        description=desc.strip(),
+                        recruiter_email=extract_recruiter_email(desc),
+                    )
+                    budget.count(posting.title, posting.description, posting.location, posting.company)
+                except Exception as exc:
+                    if isinstance(exc, CaptchaOrBlockError) or is_lost_tab_error(exc):
+                        raise
+                    logger.warning("Failed reading Indeed job %s: %s", job_url, exc)
+                    continue
+                yield posting
 
     def _first_text(self, page: Any, selectors: list[str]) -> str:
         for sel in selectors:
@@ -414,7 +429,9 @@ class IndeedAdapter(PlatformAdapter):
                     txt = loc.inner_text(timeout=1500).strip()
                     if txt:
                         return txt
-            except Exception:
+            except Exception as exc:
+                if is_lost_tab_error(exc):
+                    raise  # not an empty page: nothing more can be read here
                 continue
         return ""
 
@@ -427,6 +444,7 @@ class IndeedAdapter(PlatformAdapter):
         resume_path: Path,
         live: bool = False,
     ) -> ApplyResult:
+        job.pop("_cv_sent", None)
         page.goto(job["url"], wait_until="domcontentloaded")
         time.sleep(2.0)
         check_page_safety(page, self.platform)
@@ -435,6 +453,9 @@ class IndeedAdapter(PlatformAdapter):
         body_l = body.lower()
         if page_says_you_applied(body):
             return ApplyResult(status="skipped", notes="Already applied on Indeed")
+        limited = limit_result(page, "Indeed")
+        if limited is not None:
+            return limited
 
         ext_btn = page.locator(
             'button:has-text("Apply on company site"), a:has-text("Apply on company site"), '
@@ -456,56 +477,69 @@ class IndeedAdapter(PlatformAdapter):
         if not live:
             return ApplyResult(status="dry_run_ok", notes="Dry run verified Indeed Apply button cleanly")
 
-        ia_btn.click()
-        time.sleep(2.5)
-        check_page_safety(page, self.platform)
+        stopped = open_form(page, job, ia_btn, site="Indeed", wait=2.5)
+        if stopped is not None:
+            return stopped
         if "secure.indeed.com/auth" in (page.url or "").lower():
             return ApplyResult(status="manual", notes="Indeed Apply redirected to login/OTP screen")
 
         try:
+            cv = {"kind": "site_profile", "name": ""}
             for _ in range(8):
                 check_page_safety(page, self.platform)
-                f_in = page.locator('input[type="file"]').first
-                if f_in.count() > 0:
-                    try:
-                        f_in.set_input_files(str(resume_path))
-                        time.sleep(0.8)
-                    except Exception:
-                        pass
+                if cv["kind"] != "uploaded":  # each step is a page of its own; one of them takes the CV
+                    found = attach_cv(page, page.locator("body").first, resume_path)
+                    cv = found if found["name"] else cv
 
-                # Fill visible inputs/selects cleanly via FormAnswerer
-                from jobpilot.platforms.external_apply import _field_label
-
-                for inp in [page.locator('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea').nth(i) for i in range(min(page.locator('input:not([type="hidden"]), textarea').count(), 12))]:
-                    try:
-                        if not inp.is_visible(timeout=200) or (inp.input_value(timeout=200) or "").strip():
-                            continue
-                        lbl = _field_label(page, inp)
-                        if not lbl:
-                            continue
-                        ans = tailored.cover_note if "cover" in lbl.lower() else form_answerer.answer_question(lbl, job_context=job)
-                        inp.fill(ans)
-                    except ManualRequiredError:
-                        raise
-                    except Exception:
-                        continue
+                self._fill_boxes(page, job, tailored, form_answerer)
 
                 sub_btn = page.locator('button:has-text("Submit your application"), button:has-text("Submit application"), button[type="submit"]:has-text("Submit")').first
                 if sub_btn.count() > 0 and sub_btn.is_visible(timeout=600):
-                    sub_btn.click()
-                    time.sleep(2.5)
-                    return ApplyResult(status="applied", notes="Submitted via Indeed Apply")
+                    require_no_empty_box(page)
+                    job["_cv_sent"] = cv
+                    return submit_and_confirm(page, job, sub_btn, label="Indeed Apply")
 
                 cont_btn = page.locator('button:has-text("Continue"), button:has-text("Review your application")').first
                 if cont_btn.count() > 0 and cont_btn.is_visible(timeout=600):
+                    require_step_button(cont_btn)
                     cont_btn.click()
                     time.sleep(1.5)
                     continue
                 break
+        except UnclearQuestionError as exc:
+            return exc.result("Indeed Apply")
         except ManualRequiredError as exc:
             return ApplyResult(status="manual", notes=str(exc), missing_question=exc.question)
 
         return ApplyResult(status="manual", notes=f"Indeed Apply paused before final submit ({page.url})")
+
+    def _fill_boxes(
+        self, page: Any, job: dict[str, Any], tailored: TailoredContent, form_answerer: FormAnswerer
+    ) -> None:
+        """Answer every empty text or number box of this step. A box that refuses its answer stops the application."""
+        boxes = page.locator(_INDEED_BOXES)
+        asked: set[str] = set()
+        for inp in [boxes.nth(i) for i in range(boxes.count())]:
+            if not self._waits_for_an_answer(inp):
+                continue
+            question = claim_question(box_question(page, inp), asked)
+            if "cover" in question.lower():
+                answer = tailored.cover_note
+            else:
+                answer = form_answerer.answer_question(question, job_context=job, **number_only(inp))
+            fill_box(inp, answer, question)
+
+    @staticmethod
+    def _waits_for_an_answer(box: Any) -> bool:
+        try:
+            if not box.is_visible(timeout=200) or (box.input_value(timeout=200) or "").strip():
+                return False
+            return box.is_editable(timeout=200) is not False
+        except Exception as exc:
+            if is_lost_tab_error(exc):
+                raise
+            logger.debug("Indeed form box not read: %s", exc)  # if it is required, the check before Submit finds it
+            return False
 
     # --- Profile ------------------------------------------------------------------------------
 

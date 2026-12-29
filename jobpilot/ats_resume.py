@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from jobpilot.config import get_exclude_terms
-from jobpilot.facts import project_live_link
 from jobpilot.gemini_client import find_excluded_terms
 from jobpilot.logger import get_logger
-from jobpilot.matcher import uses_ai_wording
-from jobpilot.tailor import TailoredContent
+from jobpilot.matcher import is_creative_job, uses_ai_wording
+from jobpilot.profile_facts import has_term as _has_term
+from jobpilot.profile_facts import is_media_skill, portfolio_link, project_link, showreel_link, video_project
+from jobpilot.profile_facts import skill_terms as _skill_terms
+from jobpilot.tailor import TailoredContent, profile_for_job
 
 logger = get_logger("ats_resume")
 
@@ -57,31 +59,15 @@ def _prioritize_skills(skills: list[str], job_text: str) -> list[str]:
         s_clean = s.strip()
         if not s_clean:
             continue
-        token = s_clean.split("(")[0].strip().lower()
-        if token and token in hay:
+        if any(_has_term(hay, term) for term in _skill_terms(s_clean)):
             matched.append(s_clean)
         else:
             rest.append(s_clean)
     return matched + rest
 
 
-_MIN_PROJECT_BULLETS = 3
+_MIN_PROJECT_BULLETS = 1  # a tight page still beats sending the untailored base resume
 _MAX_PROJECT_BULLETS = 8  # fills the page; build_ats_resume drops from the end until the CV is one page
-
-
-def _has_term(text: str, term: str) -> bool:
-    """True when `term` stands in lower-case `text` as a word of its own ("sql" is not in "postgresql")."""
-    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text))
-
-
-def _skill_terms(skill: str) -> list[str]:
-    """The names a skill goes by: "Retrieval-Augmented Generation (RAG)" is that phrase and "rag"; "LLM APIs" also "llm"."""
-    clean = skill.strip()
-    terms = [clean.split("(")[0].strip().lower(), *(m.strip().lower() for m in re.findall(r"\(([^)]+)\)", clean))]
-    head = clean.split(" ")[0]
-    if " " in clean and len(head) >= 2 and head.isupper():
-        terms.append(head.lower())
-    return [t for t in terms if t]
 
 
 def _select_project_bullets(project: dict[str, Any], job_text: str, skills: list[str], limit: int) -> list[str]:
@@ -93,13 +79,15 @@ def _select_project_bullets(project: dict[str, Any], job_text: str, skills: list
     """
     real = [str(h) for h in (project.get("highlights") or []) if str(h).strip()]
     hay = (job_text or "").lower()
-    wanted = [term for skill in skills for term in _skill_terms(skill) if _has_term(hay, term)]
-    ranked = sorted(real, key=lambda h: -sum(1 for term in wanted if _has_term(h.lower(), term)))  # ties keep resume order
+    names = [_skill_terms(skill) for skill in skills]
+    wanted = [terms for terms in names if any(_has_term(hay, t) for t in terms)]
+    # One point per skill, however many names it goes by; ties keep resume order.
+    ranked = sorted(real, key=lambda h: -sum(1 for terms in wanted if any(_has_term(h.lower(), t) for t in terms)))
     return ranked[: max(1, limit)]
 
 
 def _lead_sentences(text: str, limit: int = 2) -> str:
-    """The first `limit` sentences. A full stop inside "B.S. in Computer Science" does not end one."""
+    """The first `limit` sentences. A full stop inside "B.Sc. in Physics" does not end one."""
     sentences: list[str] = []
     for part in (p.strip() for p in re.split(r"(?<=[.!?])\s+", text or "") if p.strip()):
         if sentences and part[0].islower():
@@ -107,6 +95,57 @@ def _lead_sentences(text: str, limit: int = 2) -> str:
         else:
             sentences.append(part)
     return " ".join(sentences[:limit])
+
+
+def _tex_link(link: str) -> str:
+    """A clickable link whose address is also printed in full, so a text parser can read it."""
+    address = link if re.match(r"^https?://", link, re.I) else f"https://{link}"
+    target = address.replace("%", r"\%").replace("#", r"\#")
+    return rf"\href{{{target}}}{{\underline{{{_tex_escape(re.sub(r'^https?://', '', link, flags=re.I))}}}}}"
+
+
+_AI_WORDS = {
+    "python", "gemini", "langfuse", "langchain", "langgraph", "rag", "retrieval-augmented", "llm", "prompt",
+    "generative", "nlp", "nltk", "tf-idf", "sentiment", "text classification", "model evaluation",
+}
+_BACKEND_WORDS = {
+    "node", "fastapi", "pgvector", "nestjs", "rest", "prisma", "postgres", "supabase", "sql", "jwt", "oauth", "argon2",
+}
+_FRONTEND_WORDS = {"react", "typescript", "javascript", "vite", "tailwind"}
+_CREATIVE_LINE_LIMIT = 5  # skills on each engineering line of a creative CV
+
+
+def _skill_lines(
+    skills: list[str], job_text: str, creative: bool, ai_wording: bool = True
+) -> list[tuple[str, list[str]]]:
+    """(heading, skills) rows. A creative job gets its video, 3D and image skills first and short engineering rows."""
+    media = [s for s in skills if creative and is_media_skill(s)]
+    rest = [s for s in skills if s not in media]
+
+    def pick(words: set[str]) -> list[str]:
+        return [s for s in rest if any(w in s.lower() for w in words)]
+
+    # No AI heading for a job that is not about AI: those skills are listed with the rest.
+    ai, backend, frontend = pick(_AI_WORDS if ai_wording else set()), pick(_BACKEND_WORDS), pick(_FRONTEND_WORDS)
+    tooling = [s for s in rest if s not in ai and s not in backend and s not in frontend]
+    rows = [
+        ("Generative AI & NLP", ai),
+        ("Backend & Databases", backend),
+        ("Frontend & Languages", frontend),
+        ("Cloud & Tooling" if ai else "Tools & Other", tooling),
+    ]
+    limit = _CREATIVE_LINE_LIMIT if creative else None
+    rows = [(heading, _prioritize_skills(items, job_text)[:limit]) for heading, items in rows]
+    rows.insert(0, ("Video, 3D & Generative Media", _prioritize_skills(media, job_text)))
+    return [(heading, items) for heading, items in rows if items]
+
+
+def _project_reel(project: dict[str, Any], profile: dict[str, Any]) -> tuple[str, str]:
+    """(label, link) of the showreel to print under this project: its own, or the profile's on the video project."""
+    label, link = showreel_link(profile, project)
+    if not link and project is video_project(profile):
+        label, link = showreel_link(profile)
+    return label, link
 
 
 def render_jake_onepage_tex(
@@ -117,6 +156,7 @@ def render_jake_onepage_tex(
     roles: list[str] | None = None,
 ) -> str:
     """Render a 1-page ATS-friendly jake-onepage LaTeX CV strictly from profile.json."""
+    profile = profile_for_job(job, profile)
     name = _tex_escape(str(profile.get("name") or "Candidate"))
     location = _tex_escape(str(profile.get("location") or "India"))
     phone = _tex_escape(str(profile.get("phone") or ""))
@@ -124,20 +164,15 @@ def render_jake_onepage_tex(
 
     links = [str(x).strip() for x in (profile.get("links") or []) if str(x).strip()]
     linkedin_path = next((l for l in links if "linkedin.com" in l.lower()), "")
-    github_path = next((l for l in links if "github.com" in l.lower() and l.count("/") <= 2), "")
-    project_url = project_live_link(profile)
+    # The profile page, not a repository: "github.com/name" has one slash after the scheme.
+    github_path = next((l for l in links if re.match(r"^(?:https?://)?(?:www\.)?github\.com/[^/]+/?$", l, re.I)), "")
 
     contact_parts = [location]
     if phone:
         contact_parts.append(phone)
     if email:
         contact_parts.append(rf"\href{{mailto:{email}}}{{\underline{{{_tex_escape(email)}}}}}")
-    if linkedin_path:
-        li_url = linkedin_path if linkedin_path.startswith("http") else f"https://{linkedin_path}"
-        contact_parts.append(rf"\href{{{li_url}}}{{\underline{{{_tex_escape(linkedin_path)}}}}}")
-    if github_path:
-        gh_url = github_path if github_path.startswith("http") else f"https://{github_path}"
-        contact_parts.append(rf"\href{{{gh_url}}}{{\underline{{{_tex_escape(github_path)}}}}}")
+    contact_parts += [_tex_link(link) for link in (linkedin_path, github_path, portfolio_link(profile)) if link]
     contact_line = " \\textbar{} ".join(contact_parts)
 
     job_text = f"{job.get('title', '')}\n{job.get('description', '')}"
@@ -146,30 +181,11 @@ def render_jake_onepage_tex(
     summary_raw = _lead_sentences(str(profile.get("summary") or ""))
 
     all_skills = [str(s) for s in (profile.get("skills") or [])]
-    ai_kws = {"python", "gemini", "langfuse", "langchain", "langgraph", "rag", "retrieval-augmented", "llm", "prompt", "generative", "nlp", "nltk", "tf-idf", "sentiment", "text classification", "model evaluation"}
-    be_kws = {"node", "fastapi", "pgvector", "nestjs", "rest", "prisma", "postgres", "supabase", "sql", "jwt", "oauth", "argon2"}
-    fe_kws = {"react", "typescript", "javascript", "vite", "tailwind"}
-
-    if not uses_ai_wording(roles, str(job.get("title") or ""), str(job.get("description") or "")):
-        ai_kws = set()  # no AI heading: those skills are listed with the rest
-    ai_skills = _prioritize_skills([s for s in all_skills if any(k in s.lower() for k in ai_kws)], job_text)
-    be_skills = _prioritize_skills([s for s in all_skills if any(k in s.lower() for k in be_kws)], job_text)
-    fe_skills = _prioritize_skills([s for s in all_skills if any(k in s.lower() for k in fe_kws)], job_text)
-    other_skills = _prioritize_skills(
-        [s for s in all_skills if s not in ai_skills and s not in be_skills and s not in fe_skills],
-        job_text,
-    )
-
-    skill_rows = [
-        ("Generative AI \\& NLP", ai_skills),
-        ("Backend \\& Databases", be_skills),
-        ("Frontend \\& Languages", fe_skills),
-        ("Cloud \\& Tooling" if ai_skills else "Tools \\& Other", other_skills),
-    ]
-    skills_tex = " \\\\\n     ".join(
-        rf"\textbf{{{label}}}{{: {_tex_escape(', '.join(items))}}}"
-        for label, items in skill_rows
-        if items or ai_skills
+    creative = is_creative_job(str(job.get("title") or ""), str(job.get("description") or ""))
+    ai_wording = uses_ai_wording(roles, str(job.get("title") or ""), str(job.get("description") or ""))
+    skill_rows = " \\\\\n".join(
+        rf"     \textbf{{{_tex_escape(heading)}}}{{: {_tex_escape(', '.join(items))}}}"
+        for heading, items in _skill_lines(all_skills, job_text, creative, ai_wording)
     )
 
     exp_blocks: list[str] = []
@@ -190,15 +206,19 @@ def render_jake_onepage_tex(
         )
 
     proj_blocks: list[str] = []
-    for index, proj in enumerate((profile.get("projects") or [])[:2]):
+    for index, proj in enumerate((profile.get("projects") or [])[:3]):
         pname = _tex_escape(str(proj.get("name") or ""))
         stack = ", ".join(_tex_escape(str(t)) for t in (proj.get("tech_stack") or [])[:6])
-        # A project's own "url" wins; the live-site link from the header list belongs to the first one only.
-        url = str(proj.get("url") or (project_url if index == 0 else "")).strip().removeprefix("https://")
-        purl_tex = rf"\href{{https://{url}}}{{\underline{{{_tex_escape(url)}}}}}" if url else ""
-        limit = max_project_bullets if index == 0 else 2  # the second project stays short
+        # A project's own "url" wins; else the profile link that is named after it.
+        url = project_link(proj, profile)
+        purl_tex = _tex_link(url) if url else ""
+        limit = max_project_bullets if index == 0 else 2  # later projects stay short
         selected_h = _select_project_bullets(proj, job_text, all_skills, limit)
         bullets = "\n".join(rf"        \resumeItem{{{_tex_escape(str(b))}}}" for b in selected_h)
+        label, reel = _project_reel(proj, profile)
+        if reel:
+            reel_item = rf"        \resumeItem{{{label}: {_tex_link(reel)}}}"
+            bullets = f"{reel_item}\n{bullets}" if creative else f"{bullets}\n{reel_item}"
         # Name and link on one row, the stack on the next: on a single row the stack ran off the
         # page and pushed the link out of sight.
         proj_blocks.append(
@@ -295,7 +315,7 @@ def render_jake_onepage_tex(
 \section{{Technical Skills}}
  \begin{{itemize}}[leftmargin=0.15in, label={{}}]
     \small{{\item{{
-     {skills_tex}
+{skill_rows}
     }}}}
  \end{{itemize}}
 

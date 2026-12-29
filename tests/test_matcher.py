@@ -14,10 +14,10 @@ from jobpilot.matcher import (
 
 
 SAMPLE_PROFILE = {
-    "name": "Asha Rani Verma",
-    "location": "Jaipur, India",
+    "name": "Asha Devi Rao",
+    "location": "Mysuru, India",
     "skills": ["Python", "SQL", "LangChain", "LangGraph", "Generative AI", "Retrieval-Augmented Generation (RAG)"],
-    "education": [{"degree": "B.S. Computer Science", "institution": "Example State University", "year": "2023"}],
+    "education": [{"degree": "B.S. Physics", "institution": "Example State University", "year": "2022"}],
     "experience": [],
 }
 

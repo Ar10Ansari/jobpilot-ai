@@ -97,20 +97,20 @@ def test_resume_parser_with_mock_pdf_and_gemini(tmp_path: Path) -> None:
     out_json = tmp_path / "profile.json"
     mock_gemini = MagicMock()
     mock_gemini.generate_json.return_value = CandidateProfile(
-        name="Asha Rani Verma",
-        location="Jaipur, India",
+        name="Asha Devi Rao",
+        location="Mysuru, India",
         skills=["Python", "SQL", "GenAI"],
         projects=[ProjectItem(name="Project A", description="Built ML pipeline", tech_stack=["Python"])],
-        education=[EducationItem(degree="B.S. Computer Science", institution="University", year="2023")],
+        education=[EducationItem(degree="B.S. Physics", institution="University", year="2022")],
         target_roles=["AI Engineer", "Generative AI Engineer", "GenAI/LLM Application Developer"],
         keywords=[f"kw{i}" for i in range(25)],
     )
 
-    with patch("jobpilot.resume_parser.extract_pdf_text", return_value="Asha Rani Verma\nB.S. Computer Science 2023"):
+    with patch("jobpilot.resume_parser.extract_pdf_text", return_value="Asha Devi Rao\nB.S. Physics 2022"):
         result = parse_resume(pdf_path, out_json, gemini=mock_gemini)
 
     assert out_json.exists()
-    assert result["name"] == "Asha Rani Verma"
+    assert result["name"] == "Asha Devi Rao"
     assert len(result["keywords"]) == 25
 
 

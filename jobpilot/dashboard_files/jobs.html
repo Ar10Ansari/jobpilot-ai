@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}All jobs{% endblock %}
+{% block main %}
+<h1>All jobs</h1>
+<form class="filters" method="get" action="/" role="search">
+  <input type="hidden" name="tab" value="jobs">
+  <div><label for="f-site">Site</label>
+    <select id="f-site" name="platform"><option value="">All sites</option>
+      {% for s in sites %}<option value="{{ s }}" {% if args.platform == s %}selected{% endif %}>{{ s|site }}</option>{% endfor %}
+    </select></div>
+  <div><label for="f-state">State</label>
+    <select id="f-state" name="status"><option value="">All states ({{ counts.total }})</option>
+      {% for s in statuses %}<option value="{{ s }}" {% if args.status == s %}selected{% endif %}>{{ status_names[s] }} ({{ counts[s] }})</option>{% endfor %}
+    </select></div>
+  <div class="grow"><label for="f-q">Title, company, place or note</label><input type="text" id="f-q" name="q" value="{{ args.q }}"></div>
+  <button type="submit" class="main">Show</button>
+  {% if args.platform or args.status or args.q %}<a href="/?tab=jobs">Clear</a>{% endif %}
+</form>
+{% if jobs %}
+<p>{{ found }} job{{ 's' if found != 1 }}, newest first.</p>
+{{ parts.job_table(jobs, status_names, unproven, 'Saved jobs') }}
+{{ parts.pager(page, last, {'tab': 'jobs', 'platform': args.platform or none, 'status': args.status or none, 'q': args.q or none}) }}
+{% elif total %}
+<p class="empty">No job matches these filters. <a href="/?tab=jobs">Show all jobs</a></p>
+{% else %}
+<p class="empty">No jobs are saved yet. They show here after the first search.</p>
+{% endif %}
+{% if top_skipped %}
+<section aria-labelledby="h-skipped">
+  <h2 id="h-skipped">Why jobs were skipped</h2>
+  <ul class="reasons">
+    {% for s in top_skipped %}<li><strong>{{ s.category|words|clean }}</strong> <span class="n">{{ s.count }}</span><span class="quiet block long">For example: {{ (s.sample_reason or 'no reason saved')|clean|truncate(120) }}</span></li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -24,17 +24,17 @@ from jobpilot.tailor import TailoredContent, tailor_for_job
 
 def _profile() -> dict:
     return {
-        "name": "Asha Rani Verma",
-        "email": "asha@example.com",
-        "phone": "+91-90000-00001",
-        "location": "Jaipur, Rajasthan, India",
+        "name": "Asha Devi Rao",
+        "email": "asha.rao@example.com",
+        "phone": "+91-90000-00000",
+        "location": "Mysuru, Karnataka, India",
         "links": [
-            "linkedin.com/in/asha-verma-example",
-            "github.com/asha-example",
-            "asha-portfolio.example.app",
-            "roomly.example.app",
+            "linkedin.com/in/asha-devirao",
+            "github.com/asharao",
+            "asha-rao-portfolio.vercel.app",
+            "nestaro.vercel.app",
         ],
-        "summary": "AI Engineer with a B.S. in Computer Science building RAG, LangChain, and LangGraph applications.",
+        "summary": "AI Engineer with a B.S. in Physics building RAG, LangChain, and LangGraph applications.",
         "skills": [
             "Python",
             "TypeScript",
@@ -50,49 +50,49 @@ def _profile() -> dict:
         ],
         "experience": [
             {
-                "role": "Freelance AI Content Automation Specialist",
+                "role": "Freelance AI Content Specialist",
                 "company": "Self-employed",
-                "duration": "Apr 2024 – Present",
-                "highlights": ["Produced AI-generated marketing assets using generative image models."],
+                "duration": "Nov 2022 – Present",
+                "highlights": ["Produced AI-generated illustrations using generative image models."],
             }
         ],
         "projects": [
             {
-                "name": "Roomly",
+                "name": "Nestaro",
                 "tech_stack": ["React", "TypeScript", "NestJS", "PostgreSQL", "Prisma"],
                 "highlights": [
-                    "Built full-stack room booking app with NestJS 11 REST API and 12-model Prisma schema.",
-                    "Implemented deterministic 5-dimension matching engine and RS256 JWT authentication.",
+                    "Built full-stack pan-India recipe marketplace with NestJS 11 REST API and 12-table Prisma schema.",
+                    "Implemented deterministic rule-based matching engine and RS256 JWT authentication.",
                 ],
             }
         ],
         "education": [
             {
-                "degree": "Bachelor of Science (B.S.) in Computer Science",
+                "degree": "Bachelor of Science (B.S.) in Physics",
                 "institution": "Example State University",
-                "year": "Jul 2019 – May 2023",
+                "year": "Oct 2018 – Oct 2021",
             }
         ],
-        "certifications": ["Applied Machine Learning with Generative AI, Example Academy, Feb 2025 – Jan 2026."],
+        "certifications": ["Applied Data Analysis, Example Academy, Aug 2025 – Jul 2026."],
     }
 
 
 def _answers() -> dict:
     return {
         "personal": {
-            "full_name": "Asha Rani Verma",
-            "first_name": "Asha Rani",
-            "last_name": "Verma",
-            "email": "asha@example.com",
-            "phone": "+91-90000-00001",
-            "city": "Jaipur",
-            "state": "Rajasthan",
+            "full_name": "Asha Devi Rao",
+            "first_name": "Asha Devi",
+            "last_name": "Rao",
+            "email": "asha.rao@example.com",
+            "phone": "+91-90000-00000",
+            "city": "Mysuru",
+            "state": "Karnataka",
             "country": "India",
             "country_code": "+91",
             "salutation": "Mr.",
-            "linkedin_url": "https://linkedin.com/in/asha-verma-example",
-            "github_url": "https://github.com/asha-example",
-            "portfolio_url": "https://asha-portfolio.example.app",
+            "linkedin_url": "https://linkedin.com/in/asha-devirao",
+            "github_url": "https://github.com/asharao",
+            "portfolio_url": "https://asha-rao-portfolio.vercel.app",
         },
         "experience": {
             "total_years": "0",
@@ -112,14 +112,14 @@ def _answers() -> dict:
         },
         "logistics": {
             "willing_to_relocate": "Yes",
-            "preferred_locations": "Remote, Mumbai, Chennai, Kolkata, Nagpur, Jaipur",
+            "preferred_locations": "Remote, Bengaluru, Delhi NCR, Hyderabad, Nagpur, Mysuru",
             "work_authorization_india": "Yes",
             "require_visa_sponsorship": "No",
         },
         "education": {
-            "highest_degree": "B.S. Computer Science",
-            "branch_of_study": "Computer Science",
-            "graduation_year": "2023",
+            "highest_degree": "B.S. Physics",
+            "branch_of_study": "Physics",
+            "graduation_year": "2022",
         },
     }
 
@@ -144,9 +144,9 @@ def test_smart_forms_handles_graduation_status_skill_familiarity_notice_and_city
     assert (
         ans.answer_question(
             "Year of graduation or Equivalent ?",
-            options=["I am in my final year", "2026", "2025", "2024", "2023", "Before 2023"],
+            options=["I am in my final year", "2026", "2025", "2022", "2023", "Before 2023"],
         )
-        == "2023"
+        == "2022"
     )
     assert ans.answer_question("Undergraduate Institution Name", options=["IIT Bombay", "OTHER"]) == "OTHER"
     assert ans.answer_question("Position Applied For", options=["Python & GenAI Developer"], job_context={"title": "Python & GenAI Developer"}) == "Python & GenAI Developer"
@@ -156,7 +156,7 @@ def test_smart_forms_handles_graduation_status_skill_familiarity_notice_and_city
         ans.answer_question("Are you willing to work for 2 years' service agreement?")
 
     assert ans.answer_question("Are you currently on notice period?", options=["Yes", "No"]) == "No"
-    assert ans.answer_question("Branch of Study*", options=["-None-", "Mechanical", "Computer Science"]) == "Computer Science"
+    assert ans.answer_question("Branch of Study*", options=["-None-", "Mechanical", "Physics"]) == "Physics"
     assert ans.answer_question("Salutation", options=["-None-", "Mr.", "Ms."]) == "Mr."
     assert (
         ans.answer_question(
@@ -166,8 +166,8 @@ def test_smart_forms_handles_graduation_status_skill_familiarity_notice_and_city
         )
         == "Naukri"
     )
-    assert ans.answer_question("Current City", options=["Bengaluru", "Jaipur, Rajasthan"]) == "Jaipur, Rajasthan"
-    assert ans.answer_question("Phone Number (without country code)") == "9000000001"
+    assert ans.answer_question("Current City", options=["Bengaluru", "Mysuru, Karnataka"]) == "Mysuru, Karnataka"
+    assert ans.answer_question("Phone Number (without country code)") == "9000000000"
 
 
 def test_tailor_and_ats_resume_customize_summary_for_every_qualified_job() -> None:
@@ -180,7 +180,7 @@ def test_tailor_and_ats_resume_customize_summary_for_every_qualified_job() -> No
         email_subject="Application for AI Engineer",
         email_body="Dear Team...",
         tailored_summary="AI Engineer (B.S. CS '24) specializing in RAG, LangGraph, LangChain, and NestJS APIs.",
-        resume_highlights=["Engineered Roomly backend with NestJS 11 REST APIs and 12-model Prisma schema."],
+        resume_highlights=["Engineered Nestaro backend with NestJS 11 REST APIs and 12-table Prisma schema."],
     )
     job = {
         "title": "AI Engineer (RAG & LangGraph)",
@@ -193,7 +193,7 @@ def test_tailor_and_ats_resume_customize_summary_for_every_qualified_job() -> No
     tex = render_jake_onepage_tex(_profile(), job, tailored)
     # The CV prints only the resume's own summary and bullets; AI-written text stays out of it.
     assert "specializing in RAG, LangGraph" not in tex
-    assert "Engineered Roomly backend" not in tex
+    assert "Engineered Nestaro backend" not in tex
 
 
 def test_non_application_lead_form_is_rejected() -> None:
@@ -316,7 +316,7 @@ def test_linkedin_external_modal_continue_redirects_and_submits_radios() -> None
 
     class _ExtPage:
         def __init__(self):
-            self.url = "https://talent.hirefox.ai/careers/ai-engineer/apply/"
+            self.url = "https://talent.demojobs.ai/careers/ai-engineer/apply/"
             self.frames = []
             self.closed = False
             self._body = "Apply for AI Engineer"
@@ -380,7 +380,7 @@ def test_linkedin_external_modal_continue_redirects_and_submits_radios() -> None
 
         def get_attribute(self, k):
             if k == "href":
-                return "https://www.linkedin.com/safety/go/?url=https%3A%2F%2Ftalent.hirefox.ai%2Fcareers%2Fai-engineer%2Fapply%2F"
+                return "https://www.linkedin.com/safety/go/?url=https%3A%2F%2Ftalent.demojobs.ai%2Fcareers%2Fai-engineer%2Fapply%2F"
             return ""
 
         def click(self):
@@ -408,8 +408,8 @@ def test_linkedin_external_modal_continue_redirects_and_submits_radios() -> None
             return _CM()
 
     li_page = MagicMock()
-    li_page.url = "https://www.linkedin.com/jobs/view/9000000007/"
-    li_page.title.return_value = "Hirefox AI"
+    li_page.url = "https://www.linkedin.com/jobs/view/9000000111/"
+    li_page.title.return_value = "Demo AI Jobs"
     li_page.context = _Ctx()
     li_page.frames = []
 
@@ -417,7 +417,7 @@ def test_linkedin_external_modal_continue_redirects_and_submits_radios() -> None
 
     def li_locator(sel):
         if sel == "body":
-            return _MockEl(text="Hirefox AI\nApply on company website")
+            return _MockEl(text="Demo AI Jobs\nApply on company website")
         if "Easy Apply" in sel:
             return _EmptyLoc()
         if "Apply on company" in sel or "jobs-apply-button" in sel:
@@ -432,7 +432,7 @@ def test_linkedin_external_modal_continue_redirects_and_submits_radios() -> None
     with patch("jobpilot.platforms.linkedin.check_page_safety"), patch("jobpilot.platforms.external_apply.check_page_safety"), patch("jobpilot.platforms.external_apply.time.sleep"), patch("jobpilot.platforms.linkedin.time.sleep"):
         res = LinkedInAdapter().apply(
             page=li_page,
-            job={"url": "https://www.linkedin.com/jobs/view/9000000007/", "title": "AI Engineer", "company": "Hirefox AI", "platform": "linkedin"},
+            job={"url": "https://www.linkedin.com/jobs/view/9000000111/", "title": "AI Engineer", "company": "Demo AI Jobs", "platform": "linkedin"},
             tailored=TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body"),
             form_answerer=FormAnswerer(_answers(), _profile(), gemini=MagicMock()),
             resume_path=resume,
@@ -442,7 +442,7 @@ def test_linkedin_external_modal_continue_redirects_and_submits_radios() -> None
     assert res.status == "applied", res
     assert radio_no.is_checked() is True
     assert code_sel.selected == ["India (+91)"]
-    assert phone_in.filled == ["9000000001"]
+    assert phone_in.filled == ["9000000000"]
 
 
 def test_indeed_and_internshala_adapters_registered_and_functional(tmp_path: Path) -> None:
@@ -467,7 +467,7 @@ def test_indeed_and_internshala_adapters_registered_and_functional(tmp_path: Pat
     }
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     (tmp_path / "data" / "resume.pdf").write_bytes(b"%PDF-1.4\n")
-    (tmp_path / "data" / "profile.json").write_text('{"name":"Asha Rani Verma","skills":["Python"]}', encoding="utf-8")
+    (tmp_path / "data" / "profile.json").write_text('{"name":"Asha Devi Rao","skills":["Python"]}', encoding="utf-8")
     (tmp_path / "data" / "answers.yaml").write_text("personal:\n  email: a@b.com\n", encoding="utf-8")
 
     class _FakeSess:
@@ -502,10 +502,10 @@ def test_external_apply_handles_careers_directory_and_google_form_and_zoho_lyte(
 
     devops_btn = SimpleNamespace(name="devops_apply", count=lambda: 1)
     ai_btn = SimpleNamespace(name="ai_apply", count=lambda: 1)
-    rows = [_FakeRow("JobID-1 Devops Engineer Apply", devops_btn), _FakeRow("JobID-2 Python Developer - LLM Apply", ai_btn)]
+    rows = [_FakeRow("JobID-1 Devops Engineer Apply", devops_btn), _FakeRow("JobID-2 Python Developer - AI Assisted Apply", ai_btn)]
     fake_careers = MagicMock()
     fake_careers.locator.return_value = SimpleNamespace(count=lambda: len(rows), nth=lambda i: rows[i])
-    chosen = _find_job_link_on_careers_page(fake_careers, {"title": "Python Developer - LLM Tooling"})
+    chosen = _find_job_link_on_careers_page(fake_careers, {"title": "Python Developer - AI Assisted Development"})
     assert chosen is ai_btn
 
     # 2. Google Form [role="listitem"] handler fills text, radio, listbox option, and submits
@@ -575,7 +575,7 @@ def test_external_apply_handles_careers_directory_and_google_form_and_zoho_lyte(
             resume,
         )
     assert ok is True, notes
-    name_inp.fill.assert_called_with("Asha Rani Verma")
+    name_inp.fill.assert_called_with("Asha Devi Rao")
     opt_naukri.click.assert_called_once()
     yes_radio.click.assert_called_once()
 
@@ -603,8 +603,8 @@ def test_external_apply_handles_zoho_recruit_lyte_dropdown_and_lyte_button(tmp_p
             )
             self.sal_dd.click.side_effect = lambda: setattr(self, "_open_dd", "sal")
 
-            self.branch_opt_cs = MagicMock(inner_text=lambda timeout=0: "Computer Science")
-            self.branch_opt_cs.click.side_effect = lambda: setattr(self, "_branch_val", "Computer Science")
+            self.branch_opt_cs = MagicMock(inner_text=lambda timeout=0: "Physics")
+            self.branch_opt_cs.click.side_effect = lambda: setattr(self, "_branch_val", "Physics")
             self._branch_val = "-None-"
 
             self.branch_dd = MagicMock(
@@ -703,14 +703,14 @@ def test_linkedin_ai_search_fallback_and_closed_external_posting(tmp_path: Path)
     def _goto(u, **_kw):
         visited.append(u)
         if "AI+Engineer+India" in u or "AI%20Engineer%20India" in u:
-            li_pg.url = "https://www.linkedin.com/jobs/search-results/?keywords=AI%20Engineer%20India&currentJobId=9000000004"
+            li_pg.url = "https://www.linkedin.com/jobs/search-results/?keywords=AI%20Engineer%20India&currentJobId=9000000112"
         else:
             li_pg.url = "https://www.linkedin.com/jobs/search-results/?keywords=AI%20Engineer"
 
     li_pg.goto.side_effect = _goto
     card = MagicMock()
-    card.get_attribute.side_effect = lambda k: "job-card-component-ref-9000000004" if k == "componentkey" else ""
-    card.inner_text.return_value = "AI Platform Engineer\nDwellco\nIndia"
+    card.get_attribute.side_effect = lambda k: "job-card-component-ref-9000000112" if k == "componentkey" else ""
+    card.inner_text.return_value = "AI Platform Engineer\nDwellFi\nIndia"
     card.locator.return_value = SimpleNamespace(first=SimpleNamespace(count=lambda: 0, get_attribute=lambda _k: "", inner_text=lambda timeout=0: ""))
 
     def _li_loc(sel):
@@ -719,13 +719,13 @@ def test_linkedin_ai_search_fallback_and_closed_external_posting(tmp_path: Path)
         if "top-card" in sel or "h1" in sel:
             return SimpleNamespace(first=SimpleNamespace(count=lambda: 1, inner_text=lambda timeout=0: "AI Platform Engineer", get_attribute=lambda _k: ""))
         if "company-name" in sel:
-            return SimpleNamespace(first=SimpleNamespace(count=lambda: 1, inner_text=lambda timeout=0: "Dwellco", get_attribute=lambda _k: ""))
+            return SimpleNamespace(first=SimpleNamespace(count=lambda: 1, inner_text=lambda timeout=0: "HomeSample", get_attribute=lambda _k: ""))
         if "global-nav__me" in sel or "me-menu" in sel or "feed/update" in sel:
             return SimpleNamespace(first=SimpleNamespace(count=lambda: 1, is_visible=lambda timeout=0: True, get_attribute=lambda _k: ""), count=lambda: 1)
         return SimpleNamespace(count=lambda: 0, first=SimpleNamespace(count=lambda: 0, is_visible=lambda timeout=0: False, get_attribute=lambda _k: "", inner_text=lambda timeout=0: ""))
 
     li_pg.locator.side_effect = _li_loc
-    li_pg.evaluate.return_value = ("AI Platform Engineer", "Dwellco", "India", "Build RAG agents")
+    li_pg.evaluate.return_value = ("AI Platform Engineer", "HomeSample", "India", "Build RAG agents")
 
     with (
         patch("jobpilot.platforms.linkedin.check_page_safety"),

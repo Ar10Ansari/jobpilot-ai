@@ -6,23 +6,51 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
+from jobpilot import approvals
 from jobpilot.browser import launch_chrome_session, login_platform
-from jobpilot.config import DEFAULT_PROJECT_ROOT, get_exclude_terms, get_gemini_model, live_blockers, load_answers, load_config, resolve_path
+from jobpilot.config import (
+    DEFAULT_PROJECT_ROOT,
+    get_exclude_terms,
+    get_gemini_model,
+    live_blockers,
+    load_answers,
+    load_config,
+    resolve_path,
+)
 from jobpilot.roles import configured_roles
 from jobpilot.dashboard import run_dashboard
 from jobpilot.doctor import print_doctor_report, run_doctor
 from jobpilot.emailer import authenticate_gmail_oauth
-from jobpilot.engine import print_status, requeue_resolved_manual_jobs, run_autopilot, run_daemon, run_manual_queue, run_pipeline, run_setup, run_single_job
+from jobpilot.engine import (
+    add_job,
+    print_status,
+    requeue_resolved_manual_jobs,
+    rescore_skipped,
+    run_autopilot,
+    run_daemon,
+    run_manual_queue,
+    run_pipeline,
+    run_setup,
+    run_single_job,
+    waiting_for_yes,
+)
 from jobpilot.forms import FormAnswerer
 from jobpilot.logger import setup_logger
-from jobpilot.outcomes import VALID_OUTCOMES, mark_applied_by_hand, outcome_cfg, outcomes_report, record_outcome
+from jobpilot.outcomes import (
+    VALID_OUTCOMES,
+    mark_applied_by_hand,
+    outcome_cfg,
+    outcomes_report,
+    record_outcome,
+)
 from jobpilot.profile_optimizer import maybe_run_weekly_naukri_refresh, optimize_and_fill_profiles
 from jobpilot.resume_parser import load_profile
 from jobpilot.scheduler import remove_windows_schedule, setup_windows_schedule
 from jobpilot.self_trainer import run_interactive_training
 from jobpilot.tracker import JobTracker
-
+from jobpilot.workflow import load_review_answers, workflow_cfg
 
 SUPPORTED_PLATFORMS = ["linkedin", "naukri", "wellfound", "indeed", "internshala"]
 
@@ -52,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
         "autopilot",
         help="One-command full cycle (dry-run by default; --live submits)",
     )
-    auto_p.add_argument("--live", action="store_true", help="Actually submit applications and send recruiter emails")
+    auto_p.add_argument("--live", action="store_true", help="Submit the jobs you approved today; prepare the others")
     auto_p.add_argument(
         "--platform",
         action="append",
@@ -110,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     sched_p.add_argument("--print-only", action="store_true", help="Print schtasks command without registering")
 
     run_p = sub.add_parser("run", help="Run pipeline directly (dry-run by default)")
-    run_p.add_argument("--live", action="store_true", help="Actually submit applications and send recruiter emails")
+    run_p.add_argument("--live", action="store_true", help="Submit the jobs you approved today; prepare the others")
     run_p.add_argument(
         "--platform",
         action="append",
@@ -123,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     dash_p.add_argument("--port", type=int, default=None, help="Port to bind Flask server")
 
     daemon_p = sub.add_parser("daemon", help="Run autopilot continuously every N hours inside active_hours")
-    daemon_p.add_argument("--live", action="store_true", help="Enable live submissions in daemon mode")
+    daemon_p.add_argument("--live", action="store_true", help="Submit the jobs you approved today; prepare the others")
     daemon_p.add_argument(
         "--platform",
         action="append",
@@ -134,27 +162,37 @@ def build_parser() -> argparse.ArgumentParser:
     retry_p = sub.add_parser("retry-manual", help="Re-queue manual jobs whose missing questions now resolve from profile/answers")
     retry_p.add_argument("--platform", choices=SUPPORTED_PLATFORMS, default=None)
 
-    manual_p = sub.add_parser("apply-manual", help="Take control of Chrome with AI browser agent to apply to manual jobs")
-    manual_p.add_argument("--live", action="store_true", help="Actually submit applications and send recruiter emails")
+    manual_p = sub.add_parser("apply-manual", help="Let the AI browser agent fill the forms of manual jobs. Never submits")
+    manual_p.add_argument("--live", action="store_true", help="Park the filled forms for your next daily list")
     manual_p.add_argument("--platform", choices=SUPPORTED_PLATFORMS, default=None)
     manual_p.add_argument("--limit", type=int, default=20, help="Max manual jobs to process (default: 20)")
     manual_p.add_argument("--ignore-active-hours", action="store_true", help="Ignore config.yaml active_hours")
-    manual_p.add_argument("--no-review", action="store_true", help="Let the AI agent submit directly instead of parking forms for approval")
 
+    sub.add_parser("today", help="Build and show today's list of jobs for your yes. Sends nothing")
+    today_p = sub.add_parser("approve-today", help="Say yes to jobs on today's list; a live run then sends them today")
     rev_p = sub.add_parser("review", help="List filled applications waiting for your approval (and their AI-written answers)")
     rev_p.add_argument("--platform", choices=SUPPORTED_PLATFORMS, default=None)
 
-    appr_p = sub.add_parser("approve", help="Approve reviewed applications; the next live run submits them")
-    appr_p.add_argument("ids", nargs="*", type=int, help="Job ids to approve")
-    appr_p.add_argument("--all", action="store_true", help="Approve every application waiting for review")
+    appr_p = sub.add_parser("approve", help="The same as approve-today")
+    for yes_p in (today_p, appr_p):
+        yes_p.add_argument("ids", nargs="*", type=int, help="Job ids from today's list")
+        yes_p.add_argument("--all-shown", "--all", action="store_true", help="Every job on the list as last shown, without warnings")
 
     sub.add_parser("kits", help="List jobs to apply to by hand, with their prepared kit folders")
+
+    add_p = sub.add_parser("add-job", help="Save one job by its link. Opens no browser, gives no score, sends nothing")
+    add_p.add_argument("url", help="The job's http or https link")
+    add_p.add_argument("--title", required=True)
+    add_p.add_argument("--company", required=True)
+    add_p.add_argument("--site", default="", help="Where it was found, such as himalayas (default: read from the link)")
 
     one_p = sub.add_parser("apply-url", help="Apply to ONE job URL with a given resume PDF (dry-run by default; --live submits)")
     one_p.add_argument("url", help="Job URL (LinkedIn, Naukri, Wellfound, Indeed, Internshala)")
     one_p.add_argument("--resume", default=None, help="Resume PDF to upload as-is (default: candidate.resume_path)")
-    one_p.add_argument("--live", action="store_true", help="Actually submit the application")
-    one_p.add_argument("--force", action="store_true", help="Retry even if the tracker already marks this job applied")
+    one_p.add_argument(
+        "--live", action="store_true", help="Submit it, when you approved it today; else prepare it for the list"
+    )
+    one_p.add_argument("--force", action="store_true", help="Dry run only: try again although it was, or may have been, sent")
     one_p.add_argument("--title", default="", help="Override job title")
     one_p.add_argument("--company", default="", help="Override company name")
 
@@ -165,7 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
     out_p.add_argument("result", choices=VALID_OUTCOMES)
     out_p.add_argument("--note", default="", help="Optional short note, e.g. who replied")
 
-    hand_p = sub.add_parser("mark-applied", help="Record that you applied to a manual or kit job yourself")
+    hand_p = sub.add_parser("mark-applied", help="Record that you applied to a job yourself, so it is never sent for you")
     hand_p.add_argument("id", type=int, help="Job id (see: python main.py kits)")
     hand_p.add_argument("--date", default="", help="Day you applied, YYYY-MM-DD (default: today)")
 
@@ -173,8 +211,36 @@ def build_parser() -> argparse.ArgumentParser:
     outs_p.add_argument("--search", default="", help="Only list jobs whose title or company contains this text")
     outs_p.add_argument("--limit", type=int, default=30, help="How many waiting jobs to list (default: 30)")
 
+    resc_p = sub.add_parser(
+        "rescore-skipped",
+        help="List recent skipped jobs whose rules, config or profile have changed since (makes no applications)",
+    )
+    resc_p.add_argument("--apply", action="store_true", help="Set them back to 'found' for the next run to score")
+    resc_p.add_argument("--platform", choices=SUPPORTED_PLATFORMS, default=None)
+
     sub.add_parser("status", help="Show tracked job counts and platform summary")
     return parser
+
+
+def _show_waiting(config: dict[str, Any], platform: str | None) -> int:
+    """Jobs that wait for your yes: forms filled by a review or a dry run, with their answers, and today's list."""
+    root = Path(config["_project_root"])
+    tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), root))
+    jobs = waiting_for_yes(tracker, platform)
+    if not jobs:
+        print("Nothing is waiting for review.")
+        return 0
+    for j in jobs:
+        states = {"review": "form filled, waiting", "dry_run_ok": "passed a dry run, waiting"}
+        state = states.get(j["status"], "on today's list, waiting")
+        print(f"\n#{j['id']} [{j['platform']}] {j['title']} - {j['company']} (score {j.get('score')}) [{state}]")
+        print(f"   {j['url']}")
+        print(f"   {approvals._line(j.get('notes'), 2000)}")
+        for question, answer in load_review_answers(j).items():
+            print(f"   Q: {question}\n   A: {answer}")
+    print(f"\n{len(jobs)} application(s). See today's list first: python main.py today")
+    print("Then approve with: python main.py approve-today <id> [<id> ...]")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -190,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         project_root = DEFAULT_PROJECT_ROOT
 
     config = load_config(resolved_cfg, project_root=project_root)
+    # "main" for config.yaml, "us" for config.us.yaml: saved with every decision to skip a job.
+    config["_config_name"] = resolved_cfg.stem.removeprefix("config").strip("._-") or "main"
     log_path = (config.get("storage") or {}).get("log_path", "data/run.log")
     # A schedule preview writes nothing, not even the log file.
     if not (args.command == "schedule-task" and args.print_only):
@@ -226,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
             platforms=args.platform,
             respect_active_hours=not args.ignore_active_hours,
         )
-        if summary.get("halted_by_safety") or summary.get("blocked_first_run_live"):
+        stopped = ("halted_by_safety", "blocked_first_run_live", "blocked_by_lock", "blocked_profile_changed")
+        if any(summary.get(key) for key in stopped):
             return 1
         return 0
 
@@ -299,7 +368,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Refusing --live: {summary.get('message')}", file=sys.stderr)
             return 1
         print(json.dumps(summary, indent=2))
-        return 1 if summary.get("halted_by_safety") else 0
+        stopped = ("halted_by_safety", "blocked_by_lock", "blocked_profile_changed")
+        return 1 if any(summary.get(key) for key in stopped) else 0
 
     if args.command == "dashboard":
         run_dashboard(config, port=args.port)
@@ -316,7 +386,11 @@ def main(argv: list[str] | None = None) -> int:
         profile = load_profile(resolve_path(cand_cfg.get("profile_path", "data/profile.json"), root))
         answers = load_answers(resolve_path(cand_cfg.get("answers_path", "data/answers.yaml"), root), root)
         fa = FormAnswerer(answers=answers, profile=profile, exclude_terms=get_exclude_terms(config), roles=configured_roles(config))
-        count = requeue_resolved_manual_jobs(tracker, fa, platform=args.platform)
+        wf = workflow_cfg(config)
+        count = requeue_resolved_manual_jobs(
+            tracker, fa, platform=args.platform,
+            max_attempts=wf["max_attempts"], max_total_attempts=wf["max_total_attempts"], config=config,
+        )
         print(f"Re-queued {count} resolved manual job(s).")
         return 0
 
@@ -327,50 +401,44 @@ def main(argv: list[str] | None = None) -> int:
             platform=args.platform,
             limit=args.limit,
             respect_active_hours=not args.ignore_active_hours,
-            review=False if args.no_review else None,
         )
         print(json.dumps(stats, indent=2))
-        return 0
+        return 1 if stats.get("blocked_by_lock") else 0
 
     if args.command == "review":
-        tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), DEFAULT_PROJECT_ROOT))
-        jobs = tracker.list_review_jobs(platform=args.platform)
-        if not jobs:
-            print("Nothing is waiting for review.")
-            return 0
-        for j in jobs:
-            state = "APPROVED, submits on next live run" if j.get("approved") else "waiting"
-            print(f"\n#{j['id']} [{j['platform']}] {j['title']} - {j['company']} (score {j.get('score')}) [{state}]")
-            print(f"   {j['url']}")
-            print(f"   {j.get('notes', '')[:200]}")
-            try:
-                answers = json.loads(j.get("review_answers") or "[]")
-            except ValueError:
-                answers = []
-            for a in answers:
-                print(f"   Q: {a.get('question', '')}\n   A: {a.get('answer', '')}")
-        print(f"\n{len(jobs)} application(s). Approve with: python main.py approve <id> [<id> ...]  or  --all")
-        return 0
+        return _show_waiting(config, args.platform)
 
-    if args.command == "approve":
-        tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), DEFAULT_PROJECT_ROOT))
-        if not args.all and not args.ids:
-            print("Give job ids or --all.")
-            return 1
-        count = tracker.approve_jobs(None if args.all else args.ids)
-        print(f"Approved {count} application(s). They are submitted on the next live run.")
-        return 0
+    if args.command == "today":
+        return approvals.main(["today"], config)
+
+    if args.command in ("approve", "approve-today"):
+        return approvals.main(["approve", *map(str, args.ids), *(["--all-shown"] if args.all_shown else [])], config)
 
     if args.command == "kits":
-        tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), DEFAULT_PROJECT_ROOT))
-        jobs = tracker.list_you_apply_jobs()
-        if not jobs:
+        root = Path(config["_project_root"])
+        tracker = JobTracker(resolve_path((config.get("storage") or {}).get("db_path", "data/jobpilot.db"), root))
+        jobs = tracker.list_you_apply_jobs(limit=100000)
+        held = approvals.held_back(tracker.db_path, config)
+        yours = {i: where for i, where in held.items() if where[0] == approvals.NEEDS_YOU}
+        if not jobs and not yours:
             print("No apply-by-hand kits.")
             return 0
+        if yours:
+            print("\n".join(["Prepared jobs that only you can go on with:", *approvals._held_text(yours), ""]))
         for j in jobs:
-            print(f"#{j['id']} [{j['platform']}] {j['title']} - {j['company']}\n   {j['url']}\n   kit: {j.get('kit_path', '')}\n   why: {j.get('notes', '')[:160]}")
-        print("\nApplied to one yourself? Record it with: python main.py mark-applied <id> [--date YYYY-MM-DD]")
+            later = " (a later run may try it again)" if j.get("lane") == "retry" else ""
+            print(f"#{j['id']} [{j['platform']}] {j['title']} - {j['company']}{later}\n   {j['url']}")
+            if j.get("company_url"):
+                print(f"   company page: {j['company_url']}")
+            print(f"   kit: {j.get('kit_path') or 'none'}\n   why: {approvals._line(j.get('notes'), 2000)}")
+        print(f"\n{len(jobs)} job(s). Jobs that wait for an answer of yours are not here: python main.py train")
+        print("Applied to one yourself? Record it with: python main.py mark-applied <id> [--date YYYY-MM-DD]")
         return 0
+
+    if args.command == "add-job":
+        job_id, message = add_job(config, args.url, args.title, args.company, args.site)
+        print(message)
+        return 0 if job_id else 1
 
     if args.command == "apply-url":
         result = run_single_job(
@@ -412,6 +480,22 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         job = tracker.get_job(args.id) or {}
         print(f"Recorded '{saved['outcome']}' for #{args.id} {job.get('title', '')} - {job.get('company', '')}.")
+        return 0
+
+    if args.command == "rescore-skipped":
+        jobs = rescore_skipped(config, apply=args.apply, platform=args.platform)
+        for j in jobs:
+            fate = "will be scored" if j["passes_rules"] else "still fails a fixed rule"
+            label = " ".join(f"{j['title']} - {j['company']}".split())
+            print(f"#{j['id']} [{j['platform']}] {label} | skipped as {j['skip_category']} | {fate}")
+        worth = sum(1 for j in jobs if j["passes_rules"])
+        print(f"\n{len(jobs)} skipped job(s) under 30 days old were decided under other settings.")
+        print(f"{worth} of them pass today's fixed rules.")
+        if not args.apply:
+            print("Nothing was changed. To set them back to 'found': python main.py rescore-skipped --apply")
+        else:
+            print(f"All {len(jobs)} are back to 'found'. The next run scores them again (about {worth} AI calls).")
+        print("This command makes no applications. Jobs that then score well can be on your daily list.")
         return 0
 
     if args.command == "status":

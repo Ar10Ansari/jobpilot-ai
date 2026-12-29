@@ -122,6 +122,7 @@ class BrowseRunner:
         # the user's and other agents', and close all of them (their pop-ups too) in one go.
         self.group = f"jobpilot-{os.getpid()}-{next(_group_numbers)}"
         self.keep_open = False
+        self.kept: set[str] = set()  # single tabs left open for the user (a filled form waits there)
         self.tab_names: dict[str, str] = {}
         self.last_ok = time.monotonic()
 
@@ -182,6 +183,37 @@ class BrowseRunner:
                 self._tabs("--action", "new", "--id", name, "--keepOpen")
             except (BrowseError, OSError, subprocess.SubprocessError):
                 pass
+
+    def keep_tabs(self, before: set[str], tab: str) -> None:
+        """Leave `tab`, and every tab of this session that is not in `before`, open for the user.
+
+        `before` holds the tabs that were open when the job started, so what is left is the job's
+        own tab and the pop-ups it opened, such as the employer's form.
+        """
+        try:
+            listed = [t for t in self.list_tabs(retry=False) if t.get("group") == self.group]
+        except (BrowseError, OSError, subprocess.SubprocessError):
+            listed = []
+        keep = ({str(t.get("tab") or "") for t in listed} | self.opened | {str(tab)}) - before - {""}
+        self.kept |= keep
+        self.opened -= keep
+        for item in listed:
+            if str(item.get("tab") or "") in keep and item.get("id"):
+                try:  # exempt from browse's idle clean-up too
+                    self._tabs("--action", "new", "--id", str(item["id"]), "--keepOpen")
+                except (BrowseError, OSError, subprocess.SubprocessError):
+                    pass
+
+    def close_group_except_kept(self) -> None:
+        """Close this session's tabs one by one, so that the kept ones survive."""
+        try:
+            listed = [t for t in self.list_tabs() if t.get("group") == self.group]
+        except (BrowseError, OSError, subprocess.SubprocessError):
+            return  # cannot tell them apart: better a tab too many than a lost form
+        for item in listed:
+            tab = str(item.get("tab") or "")
+            if tab and tab not in self.kept:
+                self.close_tab(tab)
 
     def close_tab(self, tab: str) -> None:
         try:
@@ -652,6 +684,14 @@ class BrowsePage:
     def is_closed(self) -> bool:
         return self._closed
 
+    def open_tabs(self) -> set[str]:
+        """The tabs this session has open now, apart from this one."""
+        return set(self._runner.opened) - {self._tab}
+
+    def keep_open(self, before: set[str]) -> None:
+        """Leave this tab, and those opened since `before` was noted, open after the session ends."""
+        self._runner.keep_tabs(before, self._tab)
+
     def close(self, **_kwargs: Any) -> None:
         if self._closed:
             return
@@ -699,7 +739,10 @@ class BrowseSession:
         runner, self.runner = self.runner, None
         if runner is None:
             return
-        if runner.upload_dir is not None:  # forms are submitted (or abandoned) by now
+        kept = getattr(runner, "kept", None)
+        # Forms are submitted (or abandoned) by now, unless one waits for the user: the browser
+        # reads the CV from there when Submit is pressed.
+        if runner.upload_dir is not None and not kept:
             shutil.rmtree(runner.upload_dir, ignore_errors=True)
             runner.upload_dir = None
         if getattr(exc_type, "__name__", "") == "CaptchaOrBlockError" and not self.keep_tabs:
@@ -708,7 +751,10 @@ class BrowseSession:
             self.runner = None
         if self.keep_tabs:
             return
-        runner.close_group()  # this session's tabs and the pop-ups they opened; nobody else's
+        if kept:
+            runner.close_group_except_kept()
+        else:
+            runner.close_group()  # this session's tabs and the pop-ups they opened; nobody else's
         if runner.opened:  # and any pop-up browse filed under another group and left open
             try:
                 still_open = {str(tab.get("tab")) for tab in runner.list_tabs(retry=False)}

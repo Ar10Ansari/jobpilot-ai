@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Follow-ups{% endblock %}
+{% block main %}
+<h1>Follow-ups</h1>
+<p>Drafts to recruiters who did not reply after about 7 days. Nothing here is sent by itself.</p>
+{% if drafts %}
+<ul class="cards">
+  {% for d in drafts %}
+  <li class="card">
+    <h2 class="job-title">{{ parts.link(d.job_url, d.job_title) }}</h2>
+    <p class="quiet long">{{ d.company|clean or 'Company not named' }} &middot; To {{ d.recruiter_email|clean }}</p>
+    <p><strong>{{ d.followup_subject|clean }}</strong></p>
+    <p class="text">{{ d.followup_body|clean }}</p>
+    <form method="post" action="/followup-action" class="row">
+      {{ parts.token(csrf_token) }}
+      <input type="hidden" name="email_id" value="{{ d.id }}">
+      <button type="submit" name="action" value="followup_approved" class="main">Approve draft</button>
+      <button type="submit" name="action" value="dismissed">Dismiss</button>
+    </form>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">No drafts are waiting.</p>
+{% endif %}
+{% endblock %}

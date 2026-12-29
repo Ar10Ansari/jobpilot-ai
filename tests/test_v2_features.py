@@ -25,10 +25,12 @@ from jobpilot.scheduler import build_schtasks_command, validate_time_in_active_h
 from jobpilot.tailor import FollowupDraft, TailoredContent
 from jobpilot.tracker import JobTracker, compute_dedup_signature, normalize_company
 
+from tests.test_dashboard import Browser
+
 
 def test_smarter_matching_spam_cooldown_and_cross_platform_dedup(tmp_path: Path) -> None:
     tracker = JobTracker(tmp_path / "t.db")
-    profile = {"name": "Asha Rani Verma", "skills": ["Python", "SQL", "GenAI"]}
+    profile = {"name": "Asha Devi Rao", "skills": ["Python", "SQL", "GenAI"]}
     cfg = {"matching": {"max_years_experience": 1, "min_match_score": 65, "company_cooldown_days": 30}}
 
     # 1. Staffing spam rejected without calling Gemini
@@ -131,7 +133,7 @@ def test_recruiter_email_cooldown_daily_cap_and_7day_followup(tmp_path: Path) ->
 
     mock_gemini = MagicMock()
     mock_gemini.generate_json.return_value = FollowupDraft(subject="Following up", body="Polite follow-up")
-    created = process_due_followups(tracker, {"name": "Asha Rani Verma"}, mock_gemini, cfg)
+    created = process_due_followups(tracker, {"name": "Asha Devi Rao"}, mock_gemini, cfg)
     assert created == 1
     drafts = tracker.list_followup_drafts()
     assert len(drafts) == 1
@@ -148,6 +150,7 @@ def test_dashboard_needs_your_answer_saves_to_yaml_and_requeues(tmp_path: Path) 
     tracker.update_status(jid, "manual", notes="FILL_ME", missing_question="What is your expected CTC?")
 
     app = create_app(db_path=db_path, answers_path=ans_path, project_root=tmp_path)
+    app.test_client_class = Browser
     client = app.test_client()
 
     resp = client.get("/?tab=manual")
@@ -167,7 +170,7 @@ def test_dashboard_needs_your_answer_saves_to_yaml_and_requeues(tmp_path: Path) 
 
     # Custom unmapped question also saves and works in FormAnswerer
     save_manual_answer(updated_answers, "Are you available for weekend hackathons?", "Yes")
-    answerer = FormAnswerer(updated_answers, profile={"name": "Asha Rani Verma"}, gemini=MagicMock())
+    answerer = FormAnswerer(updated_answers, profile={"name": "Asha Devi Rao"}, gemini=MagicMock())
     assert answerer.answer_question("Are you available for weekend hackathons?") == "Yes"
 
 
@@ -193,13 +196,13 @@ def test_autopilot_blocks_first_run_live_and_writes_daily_summary(tmp_path: Path
 
     # Verify resume refresh check works
     assert needs_profile_refresh(data_dir / "resume.pdf", data_dir / "profile.json") is True
-    (data_dir / "profile.json").write_text(json.dumps({"name": "Asha Rani Verma", "skills": ["Python"], "_resume_sha256": "stale"}), encoding="utf-8")
+    (data_dir / "profile.json").write_text(json.dumps({"name": "Asha Devi Rao", "skills": ["Python"], "_resume_sha256": "stale"}), encoding="utf-8")
     assert needs_profile_refresh(data_dir / "resume.pdf", data_dir / "profile.json") is True
 
     mock_gemini = MagicMock()
     from jobpilot.resume_parser import CandidateProfile
     mock_gemini.generate_json.side_effect = [
-        CandidateProfile(name="Asha Rani Verma", skills=["Python"], keywords=["Python"]),
+        CandidateProfile(name="Asha Devi Rao", skills=["Python"], keywords=["Python"]),
         MatchEvaluation(score=90, years_required=0.0, reason="Great match", matched_skills=["Python"], missing_skills=[]),
         TailoredContent(cover_note="Note", email_subject="Subj", email_body="Body"),
     ]
@@ -213,7 +216,7 @@ def test_autopilot_blocks_first_run_live_and_writes_daily_summary(tmp_path: Path
     fake_adapter.discover.return_value = [JobPosting("linkedin", "https://linkedin.com/jobs/view/777", "GenAI Engineer", "CoX", "Remote", "desc")]
     fake_adapter.apply.return_value = ApplyResult(status="dry_run_ok", notes="Dry run ok")
 
-    with patch("jobpilot.resume_parser.extract_pdf_text", return_value="Asha Rani Verma\nPython"), \
+    with patch("jobpilot.resume_parser.extract_pdf_text", return_value="Asha Devi Rao\nPython"), \
          patch("jobpilot.engine.BrowserSession", FakeSession), \
          patch("jobpilot.engine.check_site_login", return_value=(True, "Signed in")), \
          patch.dict("jobpilot.engine.ADAPTERS", {"linkedin": lambda: fake_adapter}):
@@ -233,19 +236,19 @@ def test_profile_audit_scheduler_doctor_and_cdp_error(tmp_path: Path) -> None:
         missing_keywords=["RAG", "LangChain"],
         recommended_copy=ProfileCopy(
             linkedin_headline="AI Engineer | Generative AI, RAG, LangChain",
-            linkedin_about="B.S. CS 2023 graduate...",
+            linkedin_about="B.S. CS 2022 graduate...",
             naukri_headline="AI Engineer / GenAI Developer (Fresher)",
             naukri_summary="Skilled in Python, SQL, RAG...",
             naukri_skills=["Python", "SQL", "LangChain"],
-            projects_highlights=["Roomly"],
-            certifications_highlights=["Applied Machine Learning with Generative AI, Example Academy"],
-            wellfound_bio="CS 2023 grad building GenAI/LLM apps.",
+            projects_highlights=["Nestaro"],
+            certifications_highlights=["Applied Data Analysis, Example Academy"],
+            wellfound_bio="CS 2022 grad building GenAI/LLM apps.",
             wellfound_target_roles=["AI Engineer", "Generative AI Engineer", "GenAI/LLM Application Developer"],
         ),
     )
     out_md = tmp_path / "profile_copy.md"
     report = audit_and_generate_profile_copy(
-        profile={"name": "Asha Rani Verma"},
+        profile={"name": "Asha Devi Rao"},
         current_linkedin={"headline": "Student"},
         current_naukri={"headline": ""},
         output_md_path=out_md,

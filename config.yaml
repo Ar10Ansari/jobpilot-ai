@@ -39,6 +39,8 @@ search:
     - "Prompt Engineer"
     - "AI Application Developer"
     - "AI Developer"
+  fullstack_titles: false          # true: also keep full-stack and Python back-end titles without an AI word
+  # require_sponsorship_offer: false   # true: abroad, only postings that offer visa sponsorship
   exclude_title_terms:
     - "data analyst"
     - "business analyst"
@@ -56,6 +58,7 @@ search:
   max_jobs_per_query: 10
   max_pages_per_query: 4
   target_candidates_per_platform: 40
+  # max_opened_per_platform: 120   # job pages opened per site and run (default: three times the target)
   apply_immediately: true   # apply to each job as soon as it qualifies (false: collect first, best first)
 
 matching:
@@ -64,6 +67,8 @@ matching:
   min_match_score: 65
   tailor_resume_min_score: 65
   company_cooldown_days: 30
+  # max_roles_per_company: 2       # clearly different roles at one company within the cooldown
+  # allow_ngo_internships: false
   outcome_learning:            # record with: python main.py outcome <id> reply|interview|offer|rejected
     enabled: true
     no_response_days: 21       # an applied job with no recorded outcome counts as "no response" after this
@@ -100,31 +105,34 @@ matching:
     - "us it recruiter"
     - "opt/cpt"
 
+# A site gets at most 10 applications a day; daily_cap can lower that, never raise it.
+# enabled: false means the site is never searched, read, filled or sent to.
 platforms:
   linkedin:
     enabled: true
-    daily_cap: 15
+    daily_cap: 10
     experience_levels: "1,2"   # f_E=1,2 (Internship, Entry level)
     easy_apply_only: false     # allow both Easy Apply and company-site Apply
   naukri:
     enabled: true
-    daily_cap: 15
+    daily_cap: 10
     experience: 0
     weekly_refresh_days: 7
+    # replace_cv_when_changed: false   # true: a changed data/resume.pdf replaces the CV on Naukri
   wellfound:
     enabled: true
-    daily_cap: 15
+    daily_cap: 10
   indeed:
-    enabled: true
-    daily_cap: 15
+    enabled: false           # switched off: never searched, read, filled or applied to
+    daily_cap: 10
     # Job types `python main.py profiles` ticks on the Indeed profile, only while that section is empty.
     profile_job_types: ["Full-time", "Permanent", "Fresher", "Internship"]
   internshala:
     enabled: true
-    daily_cap: 15
+    daily_cap: 10
 
 email:
-  daily_cap: 15
+  daily_cap: 0               # recruiter emails are off; set a number to send them
   recruiter_cooldown_days: 30
   followup_after_days: 7
   gmail_credentials_path: "data/gmail_credentials.json"
@@ -141,6 +149,9 @@ safety:
 daemon:
   interval_hours: 4
 
+# A live daemon changes your site profiles only when this is true.
+profile_sync_approved: false
+
 ai_browser_agent:
   enabled: true
   max_steps: 15
@@ -148,7 +159,7 @@ ai_browser_agent:
 
 workflow:
   preflight: true             # check the job page (closed / already applied / apply type) before tailoring
-  review_lane: true           # live runs park forms with AI-written answers for approval (python main.py review)
+  review_lane: true           # live runs fill unapproved forms so you can read the answers before you say yes
   max_attempts: 3             # stop auto-retrying a job after this many tries
   retry_manual_per_run: 25    # manual jobs re-queued per platform at the start of a run
   kits_dir: "data/manual_kits"

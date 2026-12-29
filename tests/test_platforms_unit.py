@@ -16,8 +16,8 @@ from jobpilot.tailor import TailoredContent
 
 def _tailored() -> TailoredContent:
     return TailoredContent(
-        cover_note="Built Roomly with React/NestJS and RAG pipelines with LangGraph.",
-        email_subject="Application - Asha Rani Verma",
+        cover_note="Built Nestaro with React/NestJS and RAG pipelines with LangGraph.",
+        email_subject="Application - Asha Devi Rao",
         email_body="Please find my resume attached.",
     )
 
@@ -26,17 +26,17 @@ def _answerer() -> FormAnswerer:
     return FormAnswerer(
         answers={
             "personal": {
-                "full_name": "Asha Rani Verma",
-                "first_name": "Asha Rani",
-                "last_name": "Verma",
-                "email": "asha@example.com",
-                "phone": "+91-90000-00001",
-                "city": "Jaipur",
+                "full_name": "Asha Devi Rao",
+                "first_name": "Asha Devi",
+                "last_name": "Rao",
+                "email": "asha.rao@example.com",
+                "phone": "+91-90000-00000",
+                "city": "Mysuru",
             },
             "experience": {"total_years": "0"},
             "logistics": {"work_authorization_india": "Yes", "willing_to_relocate": "Yes"},
         },
-        profile={"name": "Asha Rani Verma", "skills": ["Python", "RAG", "LangChain"]},
+        profile={"name": "Asha Devi Rao", "skills": ["Python", "RAG", "LangChain"]},
         gemini=MagicMock(),
     )
 
@@ -47,7 +47,7 @@ def test_wellfound_discovery_skips_empty_avatar_company_link_and_cleans_banner(t
     wf_page.title.return_value = "AI Engineer Jobs"
 
     job_link = MagicMock()
-    job_link.get_attribute.return_value = "/jobs/9000009-ai-engineer"
+    job_link.get_attribute.return_value = "/jobs/9000106-ai-engineer"
     job_link.inner_text.return_value = "AI Engineer"
 
     wf_links = MagicMock()
@@ -56,7 +56,7 @@ def test_wellfound_discovery_skips_empty_avatar_company_link_and_cleans_banner(t
 
     # Simulated page where compLinks[0] is an empty logo <a> tag and compLinks[1] has company text
     empty_comp = MagicMock(inner_text=lambda **kw: "")
-    real_comp = MagicMock(inner_text=lambda **kw: "Kiwi Technologies")
+    real_comp = MagicMock(inner_text=lambda **kw: "Demo Technologies")
     comp_links = MagicMock()
     comp_links.count.return_value = 2
     comp_links.nth.side_effect = lambda i: [empty_comp, real_comp][i]
@@ -64,7 +64,7 @@ def test_wellfound_discovery_skips_empty_avatar_company_link_and_cleans_banner(t
 
     no_el = MagicMock(count=lambda: 0, is_visible=lambda **kw: False)
     body_el = MagicMock(inner_text=lambda **kw: "AI Jobs")
-    h1_el = MagicMock(count=lambda: 1, inner_text=lambda **kw: "AI Engineer at Kiwi Technologies")
+    h1_el = MagicMock(count=lambda: 1, inner_text=lambda **kw: "AI Engineer at Demo Technologies")
     main_el = MagicMock(
         count=lambda: 1,
         inner_text=lambda **kw: "We read your resume\nDismiss\nReady to interview\nAbout the role\nBuild RAG pipelines.",
@@ -87,7 +87,7 @@ def test_wellfound_discovery_skips_empty_avatar_company_link_and_cleans_banner(t
 
     posts = WellfoundAdapter().discover(wf_page, ["AI Engineer"], ["Remote"], 5, {"search": {"target_candidates_per_platform": 1}})
     assert len(posts) == 1
-    assert posts[0].company == "Kiwi Technologies"
+    assert posts[0].company == "Demo Technologies"
     assert "We read your resume" not in posts[0].description
 
 
@@ -99,7 +99,7 @@ def test_wellfound_location_restricted_disabled_modal_returns_skipped(tmp_path: 
 
     wf_dialog = MagicMock(count=lambda: 1, is_visible=lambda **kw: True)
     wf_dialog.inner_text.return_value = (
-        "APPLY TO Northwind Technologies\n"
+        "APPLY TO Sample Technologies\n"
         "This job does not support the locations or timezones for remote work on your profile.\n"
         "What interests you about working for this company?"
     )
@@ -114,7 +114,7 @@ def test_wellfound_location_restricted_disabled_modal_returns_skipped(tmp_path: 
     wf_dialog.locator.side_effect = dialog_loc
 
     wf_page = MagicMock()
-    wf_page.url = "https://wellfound.com/jobs/9000008-founding-ai-engineer"
+    wf_page.url = "https://wellfound.com/jobs/9000107-founding-ai-engineer"
     wf_page.title.return_value = "Founding AI Engineer"
 
     def wf_loc(sel: str):
@@ -132,7 +132,7 @@ def test_wellfound_location_restricted_disabled_modal_returns_skipped(tmp_path: 
 
     res = WellfoundAdapter().apply(
         wf_page,
-        {"url": wf_page.url, "title": "Founding AI Engineer", "company": "Northwind Technologies"},
+        {"url": wf_page.url, "title": "Founding AI Engineer", "company": "Sample Technologies"},
         _tailored(),
         _answerer(),
         tmp_path / "r.pdf",
@@ -179,8 +179,8 @@ def _wellfound_job_page(help_widget: MagicMock, form: MagicMock | None) -> Magic
         return MagicMock(first=_NO_EL)
 
     page = MagicMock()
-    page.url = "https://wellfound.com/jobs/9000010-ai-engineer"
-    page.title.return_value = "AI Engineer at Quiet Algorithm"
+    page.url = "https://wellfound.com/jobs/9000108-ai-engineer"
+    page.title.return_value = "AI Engineer at Plain Algorithm"
     page.locator.side_effect = page_loc
     page.apply_btn = apply_btn
     return page
@@ -192,7 +192,7 @@ def test_wellfound_apply_fills_the_form_not_the_hidden_help_widget_dialog(tmp_pa
     send_btn = MagicMock(count=lambda: 1, is_visible=lambda **kw: True, is_disabled=lambda: False)
 
     form = MagicMock(count=lambda: 1, is_visible=lambda **kw: True)
-    form.inner_text.return_value = "APPLY TO\nQuiet Algorithm\nYOUR APPLICATION\nWhat interests you about working for this company?"
+    form.inner_text.return_value = "APPLY TO\nHoly Algorithm\nYOUR APPLICATION\nWhat interests you about working for this company?"
 
     def form_loc(sel: str) -> MagicMock:
         if sel == "textarea":
@@ -210,7 +210,7 @@ def test_wellfound_apply_fills_the_form_not_the_hidden_help_widget_dialog(tmp_pa
     with patch("jobpilot.platforms.wellfound.time.sleep"):
         res = WellfoundAdapter().apply(
             page,
-            {"url": page.url, "title": "AI Engineer", "company": "Quiet Algorithm"},
+            {"url": page.url, "title": "AI Engineer", "company": "Plain Algorithm"},
             _tailored(),
             _answerer(),
             tmp_path / "r.pdf",
@@ -232,7 +232,7 @@ def test_wellfound_apply_reports_modal_not_opened_when_only_the_help_widget_exis
     with patch("jobpilot.platforms.wellfound.time.sleep"):
         res = WellfoundAdapter().apply(
             page,
-            {"url": page.url, "title": "AI Engineer", "company": "Quiet Algorithm"},
+            {"url": page.url, "title": "AI Engineer", "company": "Plain Algorithm"},
             _tailored(),
             _answerer(),
             tmp_path / "r.pdf",
@@ -251,7 +251,7 @@ def test_wellfound_signed_out_signup_form_is_never_filled(tmp_path: Path) -> Non
 
     signup = MagicMock(count=lambda: 1, is_visible=lambda **kw: True)
     signup.inner_text.return_value = (
-        "Apply To:\nQuiet Algorithm\nYour Application\n"
+        "Apply To:\nHoly Algorithm\nYour Application\n"
         "Complete the fields below or Log in with your account to apply.\n"
         "Full Name*\nEmail*\nSet a Password*\nConfirm Password*"
     )
@@ -271,7 +271,7 @@ def test_wellfound_signed_out_signup_form_is_never_filled(tmp_path: Path) -> Non
     with patch("jobpilot.platforms.wellfound.time.sleep"):
         res = WellfoundAdapter().apply(
             page,
-            {"url": page.url, "title": "AI Engineer", "company": "Quiet Algorithm"},
+            {"url": page.url, "title": "AI Engineer", "company": "Plain Algorithm"},
             _tailored(),
             _answerer(),
             tmp_path / "r.pdf",
@@ -292,16 +292,16 @@ def test_linkedin_closed_and_sdui_external_apply(tmp_path: Path) -> None:
 
     # Case 1: Job no longer accepting applications -> skipped
     closed_page = MagicMock()
-    closed_page.url = "https://www.linkedin.com/jobs/view/9000000002/"
+    closed_page.url = "https://www.linkedin.com/jobs/view/9000000109/"
     closed_page.title.return_value = "Artificial Intelligence Engineer"
-    closed_body = MagicMock(inner_text=lambda **kw: "Hirefox AI\nArtificial Intelligence Engineer\nNo longer accepting applications")
+    closed_body = MagicMock(inner_text=lambda **kw: "Demo AI Jobs\nArtificial Intelligence Engineer\nNo longer accepting applications")
     closed_page.locator.side_effect = lambda sel: (
         MagicMock(first=closed_body) if sel == "body" else MagicMock(first=no_el)
     )
 
     res_closed = LinkedInAdapter().apply(
         closed_page,
-        {"url": closed_page.url, "title": "Artificial Intelligence Engineer", "company": "Hirefox AI"},
+        {"url": closed_page.url, "title": "Artificial Intelligence Engineer", "company": "Demo AI Jobs"},
         _tailored(),
         _answerer(),
         resume,
@@ -312,10 +312,10 @@ def test_linkedin_closed_and_sdui_external_apply(tmp_path: Path) -> None:
 
     # Case 2: SDUI external apply link (aria-label="Apply on company website" without .jobs-apply-button class)
     ext_page = MagicMock()
-    ext_page.url = "https://www.linkedin.com/jobs/view/9000000003/"
+    ext_page.url = "https://www.linkedin.com/jobs/view/9000000110/"
     ext_page.title.return_value = "Associate ML Engineer"
     ext_btn = MagicMock(count=lambda: 1, is_visible=lambda **kw: True)
-    open_body = MagicMock(inner_text=lambda **kw: "Wonka AI Global\nAssociate ML Engineer\nApply")
+    open_body = MagicMock(inner_text=lambda **kw: "Example AI Global\nAssociate ML Engineer\nApply")
 
     def li_ext_loc(sel: str):
         if sel == "body":
@@ -331,7 +331,7 @@ def test_linkedin_closed_and_sdui_external_apply(tmp_path: Path) -> None:
     with patch("jobpilot.platforms.linkedin.apply_on_external_site", return_value=SimpleNamespace(status="applied", notes="Ext ok", missing_question="")) as mock_ext:
         res_ext = LinkedInAdapter().apply(
             ext_page,
-            {"url": ext_page.url, "title": "Associate ML Engineer", "company": "Wonka AI Global"},
+            {"url": ext_page.url, "title": "Associate ML Engineer", "company": "Example AI Global"},
             _tailored(),
             _answerer(),
             resume,
@@ -414,7 +414,7 @@ def test_external_apply_stops_on_image_captcha_and_fills_embedded_iframe(tmp_pat
 
     # 1. Zoho-style visible image captcha ("Type below image text") must stop cleanly as manual
     class _CaptchaPage:
-        url = "https://sampleco.zohorecruit.com/jobs/Careers/1"
+        url = "https://acme.zohorecruit.com/jobs/Careers/1"
 
         def title(self):
             return "Careers"
@@ -520,7 +520,7 @@ def test_external_apply_fills_embedded_iframe_radios_and_consent_checkbox(tmp_pa
     )
     assert res.status == "applied"
     file_inp.set_input_files.assert_called_once_with(str(resume))
-    email_inp.fill.assert_called_once_with("asha@example.com")
+    email_inp.fill.assert_called_once_with("asha.rao@example.com")
     consent_cb.check.assert_called_once()
     submit_btn.click.assert_called_once()
 
@@ -554,7 +554,7 @@ def test_linkedin_sdui_discovery_ignores_notifications_heading_and_extracts_curr
     card.click.side_effect = click_card
 
     type(li_page).url = property(
-        lambda self: "https://www.linkedin.com/jobs/search-results/?currentJobId=9000000006&keywords=AI"
+        lambda self: "https://www.linkedin.com/jobs/search-results/?currentJobId=4497134347&keywords=AI"
         if state["clicked"]
         else "https://www.linkedin.com/jobs/search-results/?keywords=AI"
     )
@@ -581,7 +581,7 @@ def test_linkedin_sdui_discovery_ignores_notifications_heading_and_extracts_curr
         {"platforms": {"linkedin": {"experience_levels": "1,2", "easy_apply_only": True}}, "search": {"target_candidates_per_platform": 1}},
     )
     assert len(posts) == 1
-    assert posts[0].url == "https://www.linkedin.com/jobs/view/9000000006/"
+    assert posts[0].url == "https://www.linkedin.com/jobs/view/4497134347/"
     assert posts[0].title == "Applied AI Engineer"
     assert posts[0].company == "RecruitBots AI"
     assert posts[0].recruiter_email == "jobs@recruitbots.ai"
@@ -626,7 +626,7 @@ def test_linkedin_easy_apply_checkbox_and_accurate_validation_error(tmp_path: Pa
     modal.locator.side_effect = modal_loc
 
     page = MagicMock()
-    page.url = "https://www.linkedin.com/jobs/view/9000000002/"
+    page.url = "https://www.linkedin.com/jobs/view/9000000109/"
     page.title.return_value = "AI Engineer"
     page.locator.side_effect = lambda sel: (
         MagicMock(first=MagicMock(inner_text=lambda **kw: "AI Engineer Easy Apply")) if sel == "body"
@@ -637,7 +637,7 @@ def test_linkedin_easy_apply_checkbox_and_accurate_validation_error(tmp_path: Pa
 
     res = LinkedInAdapter().apply(
         page,
-        {"url": page.url, "title": "AI Engineer", "company": "Hirefox AI"},
+        {"url": page.url, "title": "AI Engineer", "company": "Demo AI Jobs"},
         _tailored(),
         _answerer(),
         resume,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta
@@ -10,12 +11,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from jobpilot.facts import claimed
 from jobpilot.browser import ChromeCDPSession, PLATFORM_DOMAINS, STARTUP_TABS
 from jobpilot.config import DEFAULT_PROJECT_ROOT, get_cdp_url, get_exclude_terms, load_answers, resolve_path
 from jobpilot.gemini_client import GeminiAPIError, GeminiClient, call_json_checked, find_excluded_terms
 from jobpilot.logger import get_logger
 from jobpilot.matcher import uses_ai_wording
+from jobpilot.profile_facts import claimed
 from jobpilot.platforms.indeed import INDEED_PROFILE_FIELDS, IndeedAdapter
 from jobpilot.platforms.internshala import INTERNSHALA_PROFILE_FIELDS, InternshalaAdapter
 from jobpilot.platforms.linkedin import LinkedInAdapter
@@ -590,6 +591,12 @@ def optimize_and_fill_profiles(
                 if plat == "linkedin":
                     ok, msg = li_adapter.fill_profile(page, copy_dict, fields=fields_to_apply)
                 elif plat == "naukri":
+                    if unattended and "resume" in fields_to_apply:
+                        cv = naukri_cv_status(config)
+                        if not _may_replace_naukri_cv(config, cv):
+                            fields_to_apply.remove("resume")
+                            logger.warning("Naukri CV left as it is: %s", cv["message"])
+                    cv_sha256 = _file_sha256(resume_path) if resume_path.exists() else ""
                     ok, msg = nk_adapter.fill_profile(
                         page,
                         copy_dict,
@@ -599,6 +606,8 @@ def optimize_and_fill_profiles(
                         exclude_terms=exclude_terms,
                         answers=answers,
                     )
+                    if cv_sha256 and re.search(r"Updated: \[[^\]]*'resume'", msg):
+                        _record_naukri_upload(config, cv_sha256)
                 elif plat == "wellfound":
                     ok, msg = wf_adapter.fill_profile(
                         page,
@@ -647,6 +656,64 @@ def optimize_and_fill_profiles(
     return results
 
 
+def _read_state(path: Path) -> dict[str, Any]:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _naukri_state_path(config: dict[str, Any]) -> Path:
+    root = Path(config.get("_project_root", DEFAULT_PROJECT_ROOT))
+    saved = (config.get("storage") or {}).get("naukri_refresh_state_path", "data/naukri_refresh_state.json")
+    return resolve_path(saved, root)
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def naukri_cv_status(config: dict[str, Any]) -> dict[str, Any]:
+    """Is the CV on the Naukri profile the current one? Naukri's own Apply sends that stored CV.
+
+    changed: True when the resume file differs from the last one this tool uploaded, None when no
+    upload was recorded with a fingerprint (or there is no file). An upload made by hand on
+    Naukri is not known here. Reads files only.
+    """
+    root = Path(config.get("_project_root", DEFAULT_PROJECT_ROOT))
+    resume = resolve_path((config.get("candidate") or {}).get("resume_path", "data/resume.pdf"), root)
+    if not resume.exists():
+        return {"changed": None, "message": f"Resume missing at {resume}"}
+    state = _read_state(_naukri_state_path(config))
+    uploaded = str(state.get("resume_sha256") or "")
+    if not uploaded:
+        return {"changed": None, "message": "Not known which CV is on your Naukri profile: no upload was recorded"}
+    when = state.get("resume_uploaded_at") or "an earlier date"
+    if uploaded == _file_sha256(resume):
+        return {"changed": False, "message": f"Your Naukri profile has the current CV (uploaded {when})"}
+    return {
+        "changed": True,
+        "message": f"{resume.name} has changed since it was uploaded to Naukri ({when}): Naukri applications still "
+        "send the old CV. Upload it on Naukri, or set platforms.naukri.replace_cv_when_changed: true",
+    }
+
+
+def _record_naukri_upload(config: dict[str, Any], sha256: str) -> None:
+    """Remember which CV went to Naukri; everything else in the state file stays."""
+    path = _naukri_state_path(config)
+    state = _read_state(path)
+    state.update(resume_sha256=sha256, resume_uploaded_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def _may_replace_naukri_cv(config: dict[str, Any], cv: dict[str, Any]) -> bool:
+    """The CV every Naukri application sends is only swapped unasked when the config allows it."""
+    allowed = ((config.get("platforms") or {}).get("naukri") or {}).get("replace_cv_when_changed", False)
+    return allowed is True or cv["changed"] is False
+
+
 def maybe_run_weekly_naukri_refresh(
     config: dict[str, Any],
     force: bool = False,
@@ -655,50 +722,58 @@ def maybe_run_weekly_naukri_refresh(
     """Run Naukri resume/headline refresh if >= weekly_refresh_days since last refresh.
 
     When dry_run=True (and not force), never uploads or edits Naukri; logs 'would refresh Naukri'.
+    A CV that differs from the last upload is always reported ("cv" in the result). It is uploaded
+    only with platforms.naukri.replace_cv_when_changed: true, and then within a day, not a week.
     """
     if _switched_off(config, "naukri"):
         return {"ran": False, "reason": "Naukri is switched off in config.yaml"}
+    cv = naukri_cv_status(config)
+    if cv["changed"] is not False:
+        logger.warning("Naukri CV: %s", cv["message"])
     if dry_run and not force:
         logger.info("Dry-run: would refresh Naukri")
-        return {"ran": False, "dry_run": True, "message": "would refresh Naukri"}
+        return {"ran": False, "dry_run": True, "message": "would refresh Naukri", "cv": cv}
 
     root = Path(config.get("_project_root", DEFAULT_PROJECT_ROOT))
     cand_cfg = config.get("candidate") or {}
-    storage_cfg = config.get("storage") or {}
     naukri_cfg = (config.get("platforms") or {}).get("naukri") or {}
 
     interval_days = int(naukri_cfg.get("weekly_refresh_days", 7))
-    state_path = resolve_path(storage_cfg.get("naukri_refresh_state_path", "data/naukri_refresh_state.json"), root)
+    state_path = _naukri_state_path(config)
     resume_path = resolve_path(cand_cfg.get("resume_path", "data/resume.pdf"), root)
+    may_upload = _may_replace_naukri_cv(config, cv) and not dry_run
+
+    if cv["changed"] and may_upload:
+        interval_days = min(interval_days, 1)  # not on every run: the upload control may be missing
 
     now = datetime.now().astimezone()
-    if not force and state_path.exists():
+    if not force:
         try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-            last_str = state.get("last_refreshed_at")
-            if last_str:
-                last_dt = datetime.fromisoformat(last_str)
-                if now - last_dt < timedelta(days=interval_days):
-                    return {"ran": False, "reason": f"Refreshed recently at {last_str}"}
-        except Exception:
+            last_str = _read_state(state_path).get("last_refreshed_at")
+            if last_str and now - datetime.fromisoformat(last_str) < timedelta(days=interval_days):
+                return {"ran": False, "reason": f"Refreshed recently at {last_str}", "cv": cv}
+        except (TypeError, ValueError):
             pass
 
     if not resume_path.exists():
-        return {"ran": False, "reason": f"Resume missing at {resume_path}"}
+        return {"ran": False, "reason": f"Resume missing at {resume_path}", "cv": cv}
 
     cdp_url = get_cdp_url(config)
     adapter = NaukriAdapter()
+    sha256 = _file_sha256(resume_path)  # before the upload: the file could be rebuilt meanwhile
     with ChromeCDPSession(cdp_url=cdp_url) as session:
         page = session.get_or_open_tab(PLATFORM_DOMAINS["naukri"], STARTUP_TABS["naukri"])
-        ok, msg = adapter.refresh_profile(page, resume_path)
+        ok, msg = adapter.refresh_profile(page, resume_path if may_upload else None)
 
     if ok:
+        state = _read_state(state_path)
+        state.update(last_refreshed_at=now.isoformat(timespec="seconds"), message=msg)
         state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(
-            json.dumps({"last_refreshed_at": now.isoformat(timespec="seconds"), "message": msg}, indent=2),
-            encoding="utf-8",
-        )
-    return {"ran": True, "ok": ok, "message": msg}
+        state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        if may_upload and "re-uploaded" in msg:
+            _record_naukri_upload(config, sha256)
+            cv = naukri_cv_status(config)
+    return {"ran": True, "ok": ok, "message": msg, "cv": cv}
 
 
 def maybe_run_periodic_profile_sync(

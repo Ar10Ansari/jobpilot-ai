@@ -8,8 +8,8 @@ from jobpilot.matcher import evaluate_job
 
 
 PROFILE = {
-    "name": "Asha Rani Verma",
-    "location": "Jaipur, Rajasthan, India",
+    "name": "Asha Devi Rao",
+    "location": "Mysuru, Karnataka, India",
     "skills": ["Python", "SQL", "LangChain", "LangGraph", "Retrieval-Augmented Generation (RAG)", "React", "NestJS"],
 }
 
@@ -49,7 +49,7 @@ def test_skips_us_citizenship_or_us_only_work_auth_requirement_without_gemini() 
     d_us = evaluate_job(
         {
             "title": "AI Engineer",
-            "company": "Stealth Startup",
+            "company": "US Defense Startup",
             "location": "Remote",
             "description": "Applicants must be US Citizens or Green Card holders authorized to work in the United States.",
         },

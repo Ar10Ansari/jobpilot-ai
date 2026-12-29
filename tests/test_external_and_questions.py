@@ -176,7 +176,7 @@ def test_linkedin_applied_needs_a_confirmation():
 
 
 FACTS = {
-    "personal": {"city": "Jaipur", "state": "Rajasthan", "country": "India"},
+    "personal": {"city": "Mysuru", "state": "Karnataka", "country": "India"},
     "experience": {"total_years": "0"},
     "logistics": {"work_authorization_india": "Yes", "comfortable_remote": "Yes", "willing_to_relocate": "Yes"},
 }
@@ -283,13 +283,13 @@ def test_a_field_is_not_approved_by_its_name_or_by_an_unrelated_contact_detail()
     from jobpilot.ai_browser_agent import AIBrowserAgent
     from jobpilot.forms import FormAnswerer
 
-    facts = {"experience": {"total_years": "0"}, "personal": {"full_name": "Test Person", "city": "Jaipur"}}
+    facts = {"experience": {"total_years": "0"}, "personal": {"full_name": "Test Person", "city": "Mysuru"}}
     agent = AIBrowserAgent(gemini=None, profile={}, answers=facts)
     agent._answerer = lambda: FormAnswerer(answers=facts, profile={})
     refused = lambda label, value: bool(agent._unsupported_value({"label": label}, value, {}, ""))
     assert refused("Years of experience with Java | total_experience", "0")
     assert refused("Reference name", "Test Person")
-    assert refused("City of your previous employer", "Jaipur")
+    assert refused("City of your previous employer", "Mysuru")
     assert not refused("Full name", "Test Person")
 
 
@@ -299,6 +299,28 @@ def test_us_only_wordings_are_not_answered_from_india_facts():
     assert _FOREIGN_RE.search("Are you legally eligible to work for any employer in the U.S?")
     assert _FOREIGN_RE.search("Do you require sponsorship for employment visa status (e.g. H-1B)?")
     assert not _FOREIGN_RE.search("Are you based in India?")
+
+
+def test_a_stalled_apply_button_on_a_sign_in_site_asks_you_to_sign_in():
+    from jobpilot.ai_browser_agent import _wants_sign_in
+
+    assert _wants_sign_in("https://cutshort.io/job/x", "")
+    assert _wants_sign_in("https://example.com/j", "email or mobile number get otp")
+    assert not _wants_sign_in("https://example.com/careers", "apply for this role")
+
+
+def test_the_cookie_helper_never_accepts():
+    from jobpilot.platforms.base import _DECLINE_COOKIES_JS
+
+    assert "accept" not in _DECLINE_COOKIES_JS.split("const decline =")[1].split(";")[0].lower()
+
+
+def test_the_company_website_button_is_not_a_final_submit():
+    from jobpilot.ai_browser_agent import _is_final_form_button
+
+    search_box = [{"tag": "input", "type": "text", "label": "Search"}]
+    assert not _is_final_form_button("Apply on company website | Apply", search_box)
+    assert _is_final_form_button("Apply", search_box)
 
 
 def test_a_company_website_button_is_clicked_as_a_hand_off_not_a_submit():
@@ -317,7 +339,7 @@ def test_a_company_website_button_is_clicked_as_a_hand_off_not_a_submit():
     ):
         result, _ = agent.apply_on_page(page, {}, TAILORED, Path("r.pdf"), live=False)
     assert result.status != "dry_run_ok"
-    page.locator.return_value.first.click.assert_called_once()
+    page.locator.return_value.first.click.assert_called()  # the page does not change, so it may be tried again
     assert not agent._submit_sent
 
 

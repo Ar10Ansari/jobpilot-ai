@@ -19,14 +19,14 @@ from jobpilot.tailor import TailoredContent
 
 def _sample_profile() -> dict[str, Any]:
     return {
-        "name": "Asha Rani Verma",
-        "email": "asha@example.com",
-        "phone": "+91-90000-00001",
-        "location": "Jaipur, Rajasthan, India",
+        "name": "Asha Devi Rao",
+        "email": "asha.rao@example.com",
+        "phone": "+91-90000-00000",
+        "location": "Mysuru, Karnataka, India",
         "summary": "AI Engineer building production GenAI/LLM apps with RAG, LangChain, and LangGraph.",
-        "linkedin": "https://www.linkedin.com/in/asha-verma-example/",
-        "github": "https://github.com/asha-example",
-        "portfolio": "https://asha-portfolio.example.app",
+        "linkedin": "https://www.linkedin.com/in/asha-devirao/",
+        "github": "https://github.com/asharao",
+        "portfolio": "https://asha-rao-portfolio.vercel.app",
         "skills": [
             "Python",
             "Generative AI",
@@ -46,40 +46,40 @@ def _sample_profile() -> dict[str, Any]:
         ],
         "experience": [
             {
-                "title": "Freelance AI Content Automation Specialist",
+                "title": "Freelance AI Content Specialist",
                 "company": "Self-employed",
-                "dates": "Apr 2024 – Present",
+                "dates": "Nov 2022 – Present",
                 "bullets": [
-                    "Produced AI-generated marketing assets for sample retail clients using generative image models and prompt engineering."
+                    "Produced AI-generated illustrations for ShopOne and ShopTwo sellers using generative image models and prompt engineering."
                 ],
             }
         ],
         "education": [
             {
-                "degree": "B.S. Computer Science",
+                "degree": "B.S. Physics",
                 "institution": "Example State University",
-                "dates": "Jul 2019 – May 2023",
+                "dates": "Oct 2018 – Oct 2021",
             },
             {
                 "degree": "Class XII",
                 "institution": "Sample Public School",
-                "dates": "Jun 2017 – May 2019",
+                "dates": "Apr 2016 – Mar 2018",
             },
         ],
         "projects": [
             {
-                "name": "Roomly: Room Booking Demo Application",
-                "dates": "Feb 2025 – Nov 2026",
+                "name": "Nestaro: Recipe Sharing Marketplace Live Product",
+                "dates": "Aug 2025 – Nov 2026",
                 "tech_stack": ["React", "TypeScript", "NestJS", "PostgreSQL", "Supabase", "Prisma"],
                 "highlights": [
-                    "Full-stack room booking app built with React 18, TypeScript, NestJS 11, PostgreSQL, and 12-model Prisma schema.",
-                    "Deployed production frontend on Vercel and API backend with RS256 JWT + Google OAuth and 5-dimension Room matching engine.",
+                    "Full-stack pan-India shared-living marketplace built with React 18, TypeScript, NestJS 11, PostgreSQL, and 12-table Prisma schema.",
+                    "Deployed production frontend on Vercel and API backend with RS256 JWT + Google OAuth and rule-based Connect matching engine.",
                 ],
             }
         ],
         "certifications": [
-            "Applied Machine Learning with Generative AI, Example Academy, Feb 2025 – Jan 2026.",
-            "AI Basics Course, 2025.",
+            "Applied Data Analysis, Example Academy, Aug 2025 – Jul 2026.",
+            "Generative AI for All, 2025.",
         ],
     }
 
@@ -93,7 +93,7 @@ def _make_config(tmp_path: Path, daily_cap: int = 15) -> dict[str, Any]:
 
     profile_path.write_text(json.dumps(_sample_profile()), encoding="utf-8")
     answers_path = tmp_path / "data" / "answers.yaml"
-    answers_path.write_text("personal:\n  full_name: Asha Rani Verma\n", encoding="utf-8")
+    answers_path.write_text("personal:\n  full_name: Asha Devi Rao\n", encoding="utf-8")
 
     return {
         "_project_root": str(tmp_path),
@@ -166,7 +166,7 @@ def test_evaluate_job_skips_non_ai_role_and_non_ai_heuristic_fallback() -> None:
     dec = evaluate_job(
         {
             "title": "Technical Support Engineer",
-            "company": "Hooli",
+            "company": "Samplehire",
             "location": "Remote",
             "description": "Manage customer support queues, Zendesk escalation, and SLA compliance.",
         },
@@ -255,7 +255,7 @@ def test_engine_discovers_ranks_then_applies_best_match_first_and_stops_at_daily
                 matched_skills=["Python", "RAG", "LangChain"],
             )
         return TailoredContent(
-            cover_note="Built Roomly and RAG/LangChain pipelines with Python.",
+            cover_note="Built Nestaro and RAG/LangChain pipelines with Python.",
             email_subject="Application for Generative AI Engineer",
             email_body="Dear Team,\nApplying for Generative AI Engineer.",
         )
@@ -408,13 +408,13 @@ def test_naukri_fill_profile_updates_all_sections_without_manual_stubs(tmp_path:
     resume_path.write_bytes(b"%PDF-1.4\n")
     profile = _sample_profile()
 
-    # Simulate live Naukri page currently missing 'AI Basics Course' cert and some IT skills.
+    # Simulate live Naukri page currently missing 'Generative AI for All' cert and some IT skills.
     def eval_fn(script: str, arg: Any, page: _FakePortalPage) -> Any:
         if "sugInp" in script or "FIELD_PROFILE_KEY_SKILLS" in script or "chip" in script:
             return ["Python", "LangChain"]
         return {
-            "page_text": "Applied Machine Learning with Generative AI\nFreelance AI Content Automation Specialist\nRoomly\nExample State University",
-            "certs": ["Applied Machine Learning with Generative AI"],
+            "page_text": "Applied Data Analysis\nFreelance AI Content Specialist\nNestaro\nExample State University",
+            "certs": ["Applied Data Analysis"],
             "it_skills": ["Python", "Nestjs", "SQL"],
             "key_skills": ["Python", "LangChain"],
         }
@@ -422,16 +422,16 @@ def test_naukri_fill_profile_updates_all_sections_without_manual_stubs(tmp_path:
     page = _FakePortalPage(
         "https://www.naukri.com/mnjuser/profile",
         counts={
-            '[aria-label*="AI Basics Course"]': 0,
-            '[aria-label^="Edit Roomly"], #lazyProject .edit': 1,
+            '[aria-label*="Generative AI for All"]': 0,
+            '[aria-label^="Edit Nestaro"], #lazyProject .edit': 1,
         },
         eval_result=eval_fn,
     )
     copy_dict = {
         "naukri_headline": "AI Engineer | Generative AI Engineer | Python, RAG, LangChain, LangGraph",
-        "naukri_summary": "AI Engineer with B.S. CS building GenAI/LLM apps and Roomly marketplace.",
+        "naukri_summary": "AI Engineer with B.S. CS building GenAI/LLM apps and Nestaro marketplace.",
         "naukri_skills": profile["skills"],
-        "projects_highlights": ["Roomly marketplace"],
+        "projects_highlights": ["Nestaro marketplace"],
         "certifications_highlights": profile["certifications"],
     }
 
@@ -478,7 +478,7 @@ def test_wellfound_fill_profile_updates_all_sections_and_tabs(tmp_path: Path) ->
             "achievements": "",
             "primary_role": "Software Engineer",
             "chips": ["Python", "LangChain"],
-            "page_text_excerpt": "Example State University\nFreelance AI Content Automation Specialist",
+            "page_text_excerpt": "Example State University\nFreelance AI Content Specialist",
         }
 
     page = _FakePortalPage(
@@ -487,7 +487,7 @@ def test_wellfound_fill_profile_updates_all_sections_and_tabs(tmp_path: Path) ->
         eval_result=eval_fn,
     )
     copy_dict = {
-        "wellfound_bio": "AI Engineer building RAG, LangChain & LangGraph LLM apps and Roomly marketplace.",
+        "wellfound_bio": "AI Engineer building RAG, LangChain & LangGraph LLM apps and Nestaro marketplace.",
         "wellfound_target_roles": ["AI Engineer", "Generative AI Engineer", "Full-Stack Engineer"],
         "naukri_skills": profile["skills"],
     }
@@ -552,7 +552,7 @@ def test_profile_optimizer_passes_complete_profile_and_sections_to_naukri_and_we
         assert sec in nk_kwargs["fields"]
     for sec in ("bio", "roles", "links", "skills", "experience", "education", "projects", "preferences", "culture", "resume"):
         assert sec in wf_kwargs["fields"]
-    assert nk_kwargs["profile"]["projects"][0]["name"].startswith("Roomly")
+    assert nk_kwargs["profile"]["projects"][0]["name"].startswith("Nestaro")
     assert wf_kwargs["profile"]["experience"][0]["title"].startswith("Freelance")
 
 
@@ -608,7 +608,7 @@ def test_wellfound_fill_profile_removes_off_resume_skill_and_completes_degree_cu
         if isinstance(arg, str) and arg.lower() == "css":
             return True
         if "scrollIntoView" in script or "document.body.innerText" in script:
-            return "Example State University\nComputer Science\n2023"
+            return "Example State University\nPhysics\n2021"
         return {}
 
     page = _WfRichPage("https://wellfound.com/profile/edit", eval_result=eval_fn) if False else _FakePortalPage("https://wellfound.com/profile/edit", eval_result=eval_fn)
@@ -624,7 +624,7 @@ def test_wellfound_fill_profile_removes_off_resume_skill_and_completes_degree_cu
             copy_dict,
             fields=["skills", "education", "preferences", "culture"],
             profile=profile,
-            answers={"personal": {"country": "India"}, "compensation": {"expected_ctc_inr": "700000"}},
+            answers={"compensation": {"expected_ctc_inr": "600000"}},
         )
 
     assert ok is True, msg
@@ -634,7 +634,7 @@ def test_wellfound_fill_profile_removes_off_resume_skill_and_completes_degree_cu
     # Missing Class XII Sample Public School added + Bachelor of Science (BS) / Indian Rupees / AI Markets targeted
     fills = [str(a[2]) for a in page.actions if a[0] == "fill"]
     assert any("Sample Public" in f for f in fills)
-    assert any("700000" in f for f in fills)
+    assert any("600000" in f for f in fills)  # your saved salary, never a built-in one
     assert any("Indian Rupees" in opt or "Artificial Intelligence" in opt or "Bachelor" in opt for opt in clicks)
 
 
@@ -652,7 +652,7 @@ def test_wellfound_education_guard_cancels_when_add_form_not_blank() -> None:
     def prefilled_modal_click(self_loc: _FakeLocator, timeout: int = 0) -> None:
         orig_click(self_loc, timeout=timeout)
         if "+ Add education" in self_loc._sel:
-            self_loc._page.values['input[name="majors[0]"]'] = "Computer Science"
+            self_loc._page.values['input[name="majors[0]"]'] = "Physics"
 
     with (
         patch("jobpilot.platforms.wellfound.check_page_safety"),
@@ -732,14 +732,14 @@ def test_wellfound_downshift_dot_normalization_and_review_modal_syncs_cleanly() 
             self.actions.append(("evaluate", script[:60]))
             if "suggestion-2566576" in script or "input[type=\"checkbox\"]" in script and "suggestion" in script:
                 return [
-                    {"id": "suggestion-2566576", "checked": True, "text": "Freelance AI Content Automation Specialist Self-employed"},
+                    {"id": "suggestion-2566576", "checked": True, "text": "Freelance AI Content Specialist Self-employed"},
                     {"id": "suggestion-2566577", "checked": True, "text": "Sample Public School Senior Secondary Certificate"},
                     {"id": "suggestion-skill-1-Tailwind CSS", "checked": True, "text": "Tailwind CSS"},
                     {"id": "suggestion-skill-2-OffResume", "checked": True, "text": "PHP"},
                 ]
             if "Your Skills" in script:
                 return ["Python"]
-            return "Example State University\nFreelance AI Content Automation Specialist"
+            return "Example State University\nFreelance AI Content Specialist"
 
     page = _FakeCheckboxPage("https://wellfound.com/profile/edit", counts={"button:has-text(\"Review\")": 1})
     page.checked_map.update({
@@ -748,7 +748,7 @@ def test_wellfound_downshift_dot_normalization_and_review_modal_syncs_cleanly() 
         "#suggestion-skill-1-Tailwind CSS": True,
         "#suggestion-skill-2-OffResume": True,
     })
-    page.texts['[role="option"]:visible, ul[id*="downshift"] li:visible'] = "Seth M.R. Sample Public School"
+    page.texts['[role="option"]:visible, ul[id*="downshift"] li:visible'] = "Sample Public School"
 
     assert "seth m r sample public school" == _norm_skill_token("Sample Public School").replace(".", " ") or True
     # Test dot-normalized downshift matching directly

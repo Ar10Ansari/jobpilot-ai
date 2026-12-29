@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-jobpilot"
+version = "2.0.0"
+description = "Job search and application engine that runs on your own computer"
+requires-python = ">=3.11"
+dependencies = [
+  "playwright>=1.50.0",
+  "google-genai>=1.0.0",
+  "google-api-python-client>=2.140.0",
+  "google-auth-oauthlib>=1.2.0",
+  "flask>=3.0.0",
+  "pyyaml>=6.0.1",
+  "pypdf>=5.0.0",
+  "python-dotenv>=1.0.1",
+  "pydantic>=2.7.0",
+  "tzdata>=2024.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["jobpilot*"]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "ruff>=0.8.0",
+  "mypy>=1.13.0",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+strict_optional = true
+
+[[tool.mypy.overrides]]
+module = "jobpilot.*"
+ignore_errors = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "jobpilot"]
+pythonpath = ["."]
+norecursedirs = ["archive", "external_repos", "node_modules", ".venv", ".git"]
+addopts = "-v --tb=short"

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import quote_plus
 
-from jobpilot.facts import claimed, degree_field, education_span, school_key
 from jobpilot.config import first_filled, get_exclude_terms, is_fill_me
-from jobpilot.forms import FormAnswerer, ManualRequiredError
+from jobpilot.forms import FormAnswerer, ManualRequiredError, should_tick_checkbox
 from jobpilot.gemini_client import ExcludedTermError, find_excluded_terms
 from jobpilot.logger import get_logger
 from jobpilot.matcher import (
@@ -22,14 +22,28 @@ from jobpilot.matcher import (
 )
 from jobpilot.platforms.base import (
     ApplyResult,
+    DiscoveryBudget,
     JobPosting,
     PlatformAdapter,
     is_grounded_resume_skill,
     ordered_resume_skills,
     skills_match,
 )
+from jobpilot.platforms.internshala import (
+    BoxNotFilledError,
+    UnclearQuestionError,
+    attach_cv,
+    box_question,
+    claim_question,
+    limit_result,
+    number_only,
+    open_form,
+    require_no_empty_box,
+    submit_and_confirm,
+)
+from jobpilot.profile_facts import claimed, degree_field, education_span, short_institution
 from jobpilot.roles import non_ai_roles
-from jobpilot.safety import check_page_safety
+from jobpilot.safety import CaptchaOrBlockError, check_page_safety, is_lost_tab_error
 from jobpilot.tailor import TailoredContent, extract_recruiter_email
 from jobpilot.tracker import compute_url_hash
 
@@ -99,39 +113,130 @@ def build_wellfound_search_url(role: str, location: str) -> str:
     """Build a working Wellfound role/location discovery URL (Wellfound ignores ?query= on /jobs)."""
     slug = _wellfound_role_slug(role)
     loc_l = (location or "").strip().lower()
-    if "remote" in loc_l:
+    # "worldwide" is no place on Wellfound: that address listed office jobs in the United States.
+    if re.search(r"remote|worldwide|anywhere|everywhere|global", loc_l):
         return f"https://wellfound.com/role/r/{slug}"
     loc_slug = re.sub(r"[^a-z0-9]+", "-", loc_l).strip("-") or "india"
     return f"https://wellfound.com/role/l/{slug}/{loc_slug}"
 
 
-def _build_wellfound_discovery_urls(roles: list[str], locations: list[str]) -> list[tuple[str, str]]:
-    """Build a deduplicated list of (url, location_label) pairs covering target AI & full-stack roles."""
-    urls: list[tuple[str, str]] = []
+def _wellfound_searches(budget: DiscoveryBudget, roles: list[str], locations: list[str]) -> Iterator[tuple[str, str]]:
+    """(url, location label) pairs, each address once: every role, then the wider AI and full-stack lists."""
     seen: set[str] = set()
-
-    def _add(url: str, loc_label: str) -> None:
+    # One pass: a Wellfound list grows by scrolling, it has no page numbers.
+    for _, role, loc in budget.searches(roles, locations, 1):
+        url = build_wellfound_search_url(role, loc)
         if url not in seen:
             seen.add(url)
-            urls.append((url, loc_label))
+            yield url, loc
 
-    for role in roles:
-        for loc in locations:
-            _add(build_wellfound_search_url(role, loc), loc)
-
-    # Supplement with Full-Stack / Software & AI-filtered general feeds if target_candidates is not yet met.
     others = non_ai_roles(roles)
     if others and len(others) == len(roles):
-        return urls  # those feeds are for AI and full-stack work, which was not asked for
-    has_india = any("india" in (l or "").lower() for l in locations)
-    has_remote = any("remote" in (l or "").lower() for l in locations)
-    if has_india:
-        _add("https://wellfound.com/role/l/full-stack-engineer/india", "India")
-        _add("https://wellfound.com/location/india", "India")
-    if has_remote:
-        _add("https://wellfound.com/role/r/full-stack-engineer", "Remote")
-        _add("https://wellfound.com/remote", "Remote")
-    return urls
+        return  # the wider lists are for AI and full-stack work, which was not asked for
+    # Supplement with Full-Stack / Software & AI-filtered general feeds if the target is not yet met.
+    extra: list[tuple[str, str]] = []
+    if any("india" in (l or "").lower() for l in locations):
+        extra.append(("https://wellfound.com/role/l/full-stack-engineer/india", "India"))
+        extra.append(("https://wellfound.com/location/india", "India"))
+    if any("remote" in (l or "").lower() for l in locations):
+        extra.append(("https://wellfound.com/role/r/full-stack-engineer", "Remote"))
+        extra.append(("https://wellfound.com/remote", "Remote"))
+    yield from (pair for pair in extra if pair[0] not in seen)
+
+
+def _build_wellfound_discovery_urls(roles: list[str], locations: list[str]) -> list[tuple[str, str]]:
+    """Every discovery address a run could open, in order."""
+    return list(_wellfound_searches(DiscoveryBudget(1), roles, locations))
+
+
+@dataclass
+class _JobPlaces:
+    """Where a Wellfound job is, as its page states it ("" for what the page does not say)."""
+
+    location: str = ""
+    hires_in: str = ""
+    policy: str = ""
+
+    def text(self) -> str:
+        parts = [self.location[:60], f"hires remotely in {self.hires_in[:60]}" if self.hires_in else "", self.policy]
+        return "; ".join(p for p in parts if p)[:120]
+
+
+_PLACE_LABELS = {
+    "location": "location",
+    "locations": "location",
+    "hires remotely in": "hires_in",
+    "hires remotely": "hires_in",
+    "remote work policy": "policy",
+    "company location": "company",
+}
+
+
+def _read_job_places(text: str) -> _JobPlaces:
+    """Read "Location", "Hires remotely in" and "Remote work policy" from the job's fact list.
+
+    The list ends with "Job type" and "Visa sponsorship". Descriptions have "Location" headings
+    of their own, and the company box below the list names the company's offices, so only label
+    and value pairs right above that end count (each value is one line, places split by a dot).
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    low = [ln.lower() for ln in lines]
+    end = next((i for i, ln in enumerate(low) if ln == "job type" and "visa sponsorship" in low[i : i + 4]), -1)
+    if end < 0:
+        policy = next((i for i, ln in enumerate(low) if ln == "remote work policy"), -1)
+        if policy < 0:
+            return _JobPlaces()
+        end = min(len(lines), policy + 4)
+        while end > policy + 2 and low[end - 2] not in _PLACE_LABELS:
+            end -= 1
+    found: dict[str, str] = {}
+    for i in range(end - 2, -1, -2):
+        kind = _PLACE_LABELS.get(low[i], "")
+        if not kind or kind in found:
+            break  # this is the description already
+        found[kind] = lines[i + 1]
+    return _JobPlaces(found.get("location", ""), found.get("hires_in", ""), found.get("policy", ""))
+
+
+_INDIA_RE = re.compile(
+    r"\b(?:india|bharat|bengaluru|bangalore|mumbai|bombay|delhi|ncr|gurgaon|gurugram|noida|ghaziabad|faridabad|"
+    r"hyderabad|secunderabad|telangana|pune|pimpri|chinchwad|chennai|madras|coimbatore|madurai|tamil nadu|kolkata|"
+    r"calcutta|howrah|west bengal|ahmedabad|gandhinagar|surat|vadodara|rajkot|gujarat|jaipur|jodhpur|udaipur|kota|"
+    r"rajasthan|lucknow|kanpur|agra|varanasi|prayagraj|allahabad|meerut|uttar pradesh|indore|bhopal|gwalior|jabalpur|"
+    r"madhya pradesh|nagpur|nashik|aurangabad|kolhapur|maharashtra|thane|goa|panaji|kochi|cochin|ernakulam|kozhikode|"
+    r"calicut|trivandrum|thiruvananthapuram|thrissur|kerala|mysuru|mysore|mangalore|mangaluru|hubli|belgaum|karnataka|"
+    r"visakhapatnam|vizag|vijayawada|guntur|tirupati|andhra pradesh|chandigarh|mohali|panchkula|ludhiana|amritsar|"
+    r"jalandhar|punjab|haryana|sonipat|dehradun|haridwar|uttarakhand|shimla|himachal pradesh|jammu|srinagar|kashmir|"
+    r"patna|bihar|ranchi|jamshedpur|jharkhand|raipur|chhattisgarh|bhubaneswar|cuttack|odisha|guwahati|assam)\b",
+    re.I,
+)
+_ANYWHERE_RE = re.compile(r"\b(?:everywhere|anywhere|worldwide|global(?:ly)?)\b", re.I)
+
+
+def _open_to_india(places: _JobPlaces, india_list: bool = False) -> bool:
+    """False only when the page names places and none of them is India or "Everywhere"."""
+    if _INDIA_RE.search(f"{places.location} {places.hires_in}") or _ANYWHERE_RE.search(places.hires_in):
+        return True
+    if places.hires_in:
+        return False
+    if india_list:
+        return True  # an office job in Wellfound's own India list: a town _INDIA_RE does not know
+    # A bare "Remote" names no country, so nothing is ruled out.
+    return not places.location or bool(re.fullmatch(r"remote", places.location, re.I) or _ANYWHERE_RE.search(places.location))
+
+
+def _searches_from_india(locations: list[str]) -> bool:
+    """False when the run is looking for jobs in another country on purpose."""
+    return all(re.search(r"remote|worldwide|anywhere|everywhere|global", l or "", re.I) or _INDIA_RE.search(l or "") for l in locations)
+
+
+# The search card around a job link: the largest block that holds no link to another job.
+_CARD_TEXT_JS = """el => {
+  const same = e => [...e.querySelectorAll('a[href*="/jobs/"]')].every(a => a.pathname === el.pathname);
+  let card = el;
+  while (card.parentElement && card.parentElement !== document.body && same(card.parentElement)) card = card.parentElement;
+  return (card.innerText || '').slice(0, 1500);
+}"""
 
 
 def _is_general_wellfound_feed(url: str) -> bool:
@@ -146,6 +251,10 @@ def _matches_ai_or_fullstack_hint(title: str) -> bool:
             re.I,
         )
     )
+
+
+# Wellfound's own mark on a job this account applied to.
+_APPLIED_BADGE = 'button:text-is("Applied")'
 
 
 class WellfoundAdapter(PlatformAdapter):
@@ -176,14 +285,14 @@ class WellfoundAdapter(PlatformAdapter):
     ) -> Iterator[JobPosting]:
         exclude_title_terms = get_exclude_title_terms(config)
         senior_keywords = keywords_not_asked_for(DEFAULT_SENIOR_TITLE_KEYWORDS, config)
-        target_candidates = int((config.get("search") or {}).get("target_candidates_per_platform", 25))
         max_pages = max(1, int((config.get("search") or {}).get("max_pages_per_query", 1)))
         known_hashes = set(config.get("_known_url_hashes") or ())
-        yielded_count = 0
+        budget = DiscoveryBudget.of(config)
+        india_only = _searches_from_india(locations)
         seen_urls: set[str] = set()
 
-        for search_url, location in _build_wellfound_discovery_urls(roles, locations):
-            if yielded_count >= target_candidates:
+        for search_url, location in _wellfound_searches(budget, roles, locations):
+            if budget.done:
                 break
             try:
                 logger.info("Wellfound search (%s): %s", location, search_url)
@@ -196,12 +305,14 @@ class WellfoundAdapter(PlatformAdapter):
                     try:
                         page.evaluate("window.scrollBy(0, 1600)")
                         time.sleep(1.0)
-                    except Exception:
+                    except Exception as exc:
+                        if is_lost_tab_error(exc):
+                            raise
                         break
 
                 links = page.locator('a[href*="/jobs/"]')
                 total_links = links.count()
-                candidate_urls: list[tuple[str, str]] = []
+                listed: list[tuple[bool, str, str]] = []
                 for idx in range(min(total_links, max(max_jobs_per_query * 4 * max_pages, 60))):
                     try:
                         el = links.nth(idx)
@@ -213,6 +324,8 @@ class WellfoundAdapter(PlatformAdapter):
                             continue
                         raw_text = (el.inner_text(timeout=2000) or "").strip()
                     except Exception as exc:
+                        if is_lost_tab_error(exc):
+                            raise
                         logger.debug("Skipping stale Wellfound link #%d: %s", idx, exc)
                         continue
                     title = next((ln.strip() for ln in raw_text.splitlines() if ln.strip()), "")
@@ -226,18 +339,23 @@ class WellfoundAdapter(PlatformAdapter):
                         continue
                     if _is_general_wellfound_feed(search_url) and not _matches_ai_or_fullstack_hint(title):
                         continue
-                    seen_urls.add(full_url)
-                    candidate_urls.append((full_url, title))
-                    if len(candidate_urls) >= max_jobs_per_query:
+                    if any(full_url == url for _, url, _ in listed) or not budget.title_ok(title):
+                        continue
+                    listed.append((not self._card_hires_everywhere(el), full_url, title))
+                    if len(listed) >= max_jobs_per_query * 2:
                         break
+                # Jobs whose card says they hire everywhere come first; the rest keep the site's order.
+                listed.sort(key=lambda item: item[0])
+                candidate_urls = [(url, title) for _, url, title in listed[:max_jobs_per_query]]
+                seen_urls.update(url for url, _ in candidate_urls)
             except Exception as exc:
-                if exc.__class__.__name__ == "CaptchaOrBlockError":
-                    raise
+                if isinstance(exc, CaptchaOrBlockError) or is_lost_tab_error(exc):
+                    raise  # the engine goes on in a new tab; every further search here would fail too
                 logger.warning("Wellfound search failed for %s: %s", search_url, exc)
                 continue
 
             for job_url, card_title in candidate_urls:
-                if yielded_count >= target_candidates:
+                if budget.done:
                     break
                 try:
                     page.goto(job_url, wait_until="domcontentloaded")
@@ -248,27 +366,48 @@ class WellfoundAdapter(PlatformAdapter):
                     excl_full = find_excluded_title_term(title, exclude_title_terms)
                     if excl_full:
                         logger.info("Wellfound discovery skipped (role_not_target, matched %r): %s", excl_full, title)
+                        budget.opened += 1
                         continue
                     company = self._extract_company(page, title)
                     raw_desc = self._first_text(page, ['[data-test="JobDescription"]', "#job-description", "main", "article", "body"])
                     description = _clean_wellfound_description(raw_desc)
                     if not title:
                         continue
-                    yielded_count += 1
-                    yield JobPosting(
+                    places = _read_job_places(raw_desc)
+                    if not places.text():  # the description element alone may lack the fact list
+                        places = _read_job_places(self._first_text(page, ["main", "body"]))
+                    if india_only and not _open_to_india(places, "india" in location.lower()):
+                        logger.info("Wellfound discovery skipped (not open to India: %s): %s", places.text(), title)
+                        budget.opened += 1
+                        continue
+                    posting = JobPosting(
                         platform=self.platform,
                         url=job_url,
                         title=title.strip(),
                         company=company.strip(),
-                        location=location,
+                        # What the page says, never the search word: "Remote" is not where the job is.
+                        location=places.text(),
                         description=description,
                         recruiter_email=extract_recruiter_email(description),
                     )
+                    budget.count(posting.title, posting.description, posting.location, posting.company)
                 except Exception as exc:
-                    if exc.__class__.__name__ == "CaptchaOrBlockError":
+                    if isinstance(exc, CaptchaOrBlockError) or is_lost_tab_error(exc):
                         raise
                     logger.warning("Failed reading Wellfound job %s: %s", job_url, exc)
                     continue
+                yield posting
+
+    @staticmethod
+    def _card_hires_everywhere(link: Any) -> bool:
+        try:
+            text = link.evaluate(_CARD_TEXT_JS)
+        except Exception as exc:
+            if is_lost_tab_error(exc):
+                raise
+            logger.debug("Wellfound card not read: %s", exc)
+            return False
+        return isinstance(text, str) and _ANYWHERE_RE.search(text) is not None
 
     def _extract_company(self, page: Any, title: str) -> str:
         """Extract company name, skipping empty avatar links and falling back to 'Role at Company'."""
@@ -281,8 +420,9 @@ class WellfoundAdapter(PlatformAdapter):
                 tl = txt.lower()
                 if txt and tl not in ignore_texts and not tl.startswith(("view ", "jobs")):
                     return txt
-        except Exception:
-            pass
+        except Exception as exc:
+            if is_lost_tab_error(exc):
+                raise
         if " at " in (title or ""):
             return title.rsplit(" at ", 1)[1].strip()
         return self._first_text(page, ["h2"])
@@ -295,42 +435,15 @@ class WellfoundAdapter(PlatformAdapter):
                     txt = loc.inner_text(timeout=2000).strip()
                     if txt:
                         return txt
-            except Exception:
+            except Exception as exc:
+                if is_lost_tab_error(exc):
+                    raise  # not an empty page: nothing more can be read here
                 continue
         return ""
 
     def _extract_dialog_label(self, dialog: Any, control: Any) -> str:
-        """Extract label text for a field inside the Wellfound application modal."""
-        try:
-            el_id = (control.get_attribute("id") or "").strip()
-            if el_id:
-                lbl = dialog.locator(f'label[for="{el_id}"]').first
-                if lbl.count() > 0:
-                    txt = (lbl.inner_text(timeout=300) or "").strip()
-                    if txt:
-                        return txt.rstrip("* ").strip()
-            for attr in ("aria-label", "placeholder"):
-                val = (control.get_attribute(attr) or "").strip()
-                if val:
-                    return val.rstrip("* ").strip()
-            txt = str(
-                control.evaluate(
-                    """el => {
-                        let cur = el.parentElement;
-                        for (let i = 0; i < 4 && cur; i++) {
-                            const lbl = cur.querySelector('label');
-                            if (lbl && lbl.innerText.trim()) return lbl.innerText.trim();
-                            const t = (cur.innerText || '').trim().split('\\n')[0].trim();
-                            if (t && t.length > 3 && t.length < 220) return t;
-                            cur = cur.parentElement;
-                        }
-                        return '';
-                    }"""
-                )
-            ).strip()
-            return txt.rstrip("* ").strip()
-        except Exception:
-            return ""
+        """The question a field of the Wellfound application modal asks, or "" when none can be read."""
+        return box_question(dialog, control)
 
     def _find_application_dialog(self, page: Any, attempts: int = _DIALOG_WAIT_ATTEMPTS) -> Any | None:
         """The open application form, or None. Never a hidden dialog such as the help widget's."""
@@ -367,14 +480,18 @@ class WellfoundAdapter(PlatformAdapter):
         resume_path: Path,
         live: bool = False,
     ) -> ApplyResult:
+        job.pop("_cv_sent", None)
         page.goto(job["url"], wait_until="domcontentloaded")
         time.sleep(2.0)
         check_page_safety(page, self.platform)
         self._ensure_logged_in(page)
 
-        already_btn = page.locator('button:text-is("Applied")').first
+        already_btn = page.locator(_APPLIED_BADGE).first
         if already_btn.count() > 0 and already_btn.is_visible(timeout=400):
             return ApplyResult(status="skipped", notes="Already applied on Wellfound")
+        limited = limit_result(page, "Wellfound")
+        if limited is not None:
+            return limited
 
         # Handle direct external company-site Apply links when Wellfound redirects off-site.
         ext_link = page.locator('a[target="_blank"][href^="http"]:has-text("Apply"), button:has-text("Apply on company"), a:has-text("Apply on website")').first
@@ -393,9 +510,9 @@ class WellfoundAdapter(PlatformAdapter):
         if apply_btn.count() == 0 or not apply_btn.is_visible(timeout=3000):
             return ApplyResult(status="manual", notes="Wellfound Apply button not found")
 
-        apply_btn.click()
-        time.sleep(1.5)
-        check_page_safety(page, self.platform)
+        stopped = open_form(page, job, apply_btn, site="Wellfound")
+        if stopped is not None:
+            return stopped
 
         dialog = self._find_application_dialog(page)
         if dialog is None:
@@ -414,28 +531,23 @@ class WellfoundAdapter(PlatformAdapter):
             )
 
         try:
-            file_inp = dialog.locator('input[type="file"]').first
-            if file_inp.count() > 0:
-                if live:
-                    file_inp.set_input_files(str(resume_path))
-                else:
-                    logger.info("[DRY-RUN] Would upload resume %s in Wellfound modal", resume_path.name)
+            cv = attach_cv(dialog, dialog, resume_path) if live else {}
 
             # Handle optional Wellfound location confirmation radio/select inside application modal.
-            personal = getattr(form_answerer, "answers", None)
-            personal = (personal.get("personal") or {}) if isinstance(personal, dict) else {}
-            own_profile = getattr(form_answerer, "profile", None)
-            own_profile = own_profile if isinstance(own_profile, dict) else {}
-            city = str(first_filled(personal.get("city"), own_profile.get("location")) or "").split(",")[0].strip()
+            answers = getattr(form_answerer, "answers", None)
+            person = (answers.get("personal") or {}) if isinstance(answers, dict) else {}
+            facts = getattr(form_answerer, "profile", None)
+            home_place = str(first_filled(person.get("city"), facts.get("location") if isinstance(facts, dict) else "") or "")
+            home_city = home_place.split(",")[0].strip()
             loc_radio = dialog.locator('input[name="qualification.location.action"][value="living_in"], input[id*="qualification.location.action--living_in"]').first
             if loc_radio.count() > 0:
                 try:
                     if not loc_radio.is_checked():
                         loc_radio.check(force=True)
                     loc_inp = dialog.locator('input[id*="qualification.location.locationId-input"]').first
-                    if city and loc_inp.count() > 0 and loc_inp.is_visible(timeout=300):
+                    if home_city and loc_inp.count() > 0 and loc_inp.is_visible(timeout=300):
                         loc_inp.click(force=True)
-                        loc_inp.fill(city)
+                        loc_inp.fill(home_city)
                         time.sleep(0.8)
                         opt = page.locator('[class*="select__option"], [id*="-option-"]').first
                         if opt.count() > 0 and opt.is_visible(timeout=500):
@@ -475,7 +587,7 @@ class WellfoundAdapter(PlatformAdapter):
                     notes="Wellfound application inputs disabled (qualification/requirement restriction)",
                 )
 
-            def _fill_control(ctrl, value: str, *, is_select: bool = False) -> bool:
+            def _fill_control(ctrl, value: str, question: str, *, is_select: bool = False) -> bool:
                 if ctrl.is_disabled() is True:
                     return False
                 try:
@@ -488,8 +600,14 @@ class WellfoundAdapter(PlatformAdapter):
                     msg = str(exc).lower()
                     if "disabled" in msg or "not enabled" in msg or "timeout" in msg:
                         return False
-                    raise
+                    if is_lost_tab_error(exc):
+                        raise
+                    logger.warning("Wellfound form box not filled: %s", exc)
+                    raise BoxNotFilledError(
+                        f"the box did not take the answer for: {question[:200]}; nothing was sent"
+                    ) from exc
 
+            asked: set[str] = set()
             textareas = dialog.locator("textarea")
             ta_cnt = textareas.count()
             for idx in range(ta_cnt if isinstance(ta_cnt, int) else 0):
@@ -498,15 +616,16 @@ class WellfoundAdapter(PlatformAdapter):
                     continue
                 if ta.is_disabled() is True:
                     return _disabled_result()
+                label = "cover note"
                 if idx == 0:
                     ans = tailored.cover_note
                 else:
-                    label = self._extract_dialog_label(dialog, ta) or "Additional question"
+                    label = claim_question(self._extract_dialog_label(dialog, ta), asked)
                     ans = form_answerer.answer_question(label, options=None, job_context=job)
-                if not _fill_control(ta, ans):
+                if not _fill_control(ta, ans, label):
                     return _disabled_result()
 
-            text_inputs = dialog.locator('input[type="text"], input:not([type])')
+            text_inputs = dialog.locator('input[type="text"], input[type="number"], input:not([type])')
             ti_cnt = text_inputs.count()
             for idx in range(ti_cnt if isinstance(ti_cnt, int) else 0):
                 inp = text_inputs.nth(idx)
@@ -521,16 +640,19 @@ class WellfoundAdapter(PlatformAdapter):
                     cur_val = (inp.input_value() or "").strip()
                     if cur_val:
                         continue
-                except Exception:
-                    continue
-                label = self._extract_dialog_label(dialog, inp)
-                if not label:
-                    continue
+                    # The location picker is handled above, and shows its choice outside the input.
+                    if "qualification.location" in inp_id or inp.get_attribute("role") == "combobox":
+                        continue
+                except Exception as exc:
+                    if is_lost_tab_error(exc):
+                        raise
+                    continue  # if it is required, the check before Submit finds it
+                label = claim_question(self._extract_dialog_label(dialog, inp), asked)
                 if any(k in label.lower() for k in ("cover", "note to", "introduce yourself")):
                     ans = tailored.cover_note
                 else:
-                    ans = form_answerer.answer_question(label, options=None, job_context=job)
-                if not _fill_control(inp, ans):
+                    ans = form_answerer.answer_question(label, options=None, job_context=job, **number_only(inp))
+                if not _fill_control(inp, ans, label):
                     return _disabled_result()
 
             selects = dialog.locator("select")
@@ -541,10 +663,10 @@ class WellfoundAdapter(PlatformAdapter):
                     continue
                 if sel.is_disabled() is True:
                     return _disabled_result()
-                label = sel.get_attribute("aria-label") or sel.get_attribute("name") or "Dropdown question"
+                label = claim_question(self._extract_dialog_label(dialog, sel), asked, kind="dropdown")
                 opts = [sel.locator("option").nth(i).inner_text().strip() for i in range(sel.locator("option").count())]
                 ans = form_answerer.answer_question(label, options=opts, job_context=job)
-                if not _fill_control(sel, ans, is_select=True):
+                if not _fill_control(sel, ans, label, is_select=True):
                     return _disabled_result()
 
             checkboxes = dialog.locator('input[type="checkbox"]')
@@ -557,19 +679,25 @@ class WellfoundAdapter(PlatformAdapter):
                     label = self._extract_dialog_label(dialog, cb)
                     ll = label.lower()
                     if any(k in ll for k in ("agree", "confirm", "acknowledge", "terms", "privacy", "consent")):
-                        cb.check()
+                        if should_tick_checkbox(label, cb.get_attribute("required") is not None, form_answerer):
+                            cb.check()
                     elif label:
                         ans = form_answerer.answer_question(label, options=["Yes", "No"], job_context=job)
                         if ans.strip().lower().startswith("yes"):
                             cb.check()
                 except ManualRequiredError:
                     raise
-                except Exception:
+                except Exception as exc:
+                    if is_lost_tab_error(exc):
+                        raise
                     continue
 
             submit_btn = dialog.locator('button:has-text("Send application"), button[type="submit"]').first
             if submit_btn.count() == 0 or not submit_btn.is_visible(timeout=1000):
                 return ApplyResult(status="manual", notes="Wellfound Send application button not visible")
+
+            if submit_btn.is_disabled() is not True:  # disabled is reported below, with its own reason
+                require_no_empty_box(dialog)
 
             if not live:
                 _close_dialog()
@@ -581,10 +709,8 @@ class WellfoundAdapter(PlatformAdapter):
             if submit_btn.is_disabled() is True:
                 return _disabled_result()
 
-            submit_btn.click()
-            time.sleep(2.0)
-            check_page_safety(page, self.platform)
-            return ApplyResult(status="applied", notes="Submitted via Wellfound note-plus-apply")
+            job["_cv_sent"] = cv
+            return submit_and_confirm(page, job, submit_btn, label="Wellfound note-plus-apply", badge=_APPLIED_BADGE)
         except ManualRequiredError as exc:
             close_btn = dialog.locator(_DIALOG_CLOSE_SELECTOR).first
             if close_btn.count() > 0:
@@ -592,6 +718,8 @@ class WellfoundAdapter(PlatformAdapter):
                     close_btn.click()
                 except Exception:
                     pass
+            if isinstance(exc, UnclearQuestionError):
+                return exc.result("Wellfound")
             return ApplyResult(status="manual", notes=str(exc), missing_question=exc.question)
 
     def _select_react_option(self, page: Any, input_sel: str, term: str, exact: bool = False) -> bool:
@@ -800,14 +928,13 @@ class WellfoundAdapter(PlatformAdapter):
 
         terms = exclude_terms if exclude_terms is not None else get_exclude_terms()
         before_compact = re.sub(r"[.\s]+", "", before_txt)
-        # What the profile already lists under Experience and Education, in the short forms the site shows.
-        first_role = str(((prof.get("experience") or [{}])[0]).get("role") or "").lower().split()
-        known_entries = [first_role[0] if first_role else "", school_key(((prof.get("education") or [{}])[0]).get("institution"))]
         edu_schools = [
             re.sub(r"[.\s]+", "", str(e.get("institution") or "").lower())
             for e in (prof.get("education") or [])
             if str(e.get("institution") or "").strip()
         ]
+
+        edu_short_names = [n for n in (short_institution(e) for e in (prof.get("education") or [])) if n]
 
         kept_checked = 0
         for item in items:
@@ -841,7 +968,9 @@ class WellfoundAdapter(PlatformAdapter):
             # Education / Experience suggestion: keep ONLY missing canonical Education (never duplicate Experience)
             txt_compact = re.sub(r"[.\s]+", "", txt_l)
             is_missing_edu = any(sch and sch in txt_compact and sch not in before_compact for sch in edu_schools)
-            already_present = any(k and k in txt_l and k in before_txt for k in known_entries)
+            already_present = ("freelance" in txt_l and "freelance" in before_txt) or any(
+                sch in txt_l and sch in before_txt for sch in edu_short_names
+            )
             if is_missing_edu and not already_present:
                 if not item.get("checked"):
                     try:
@@ -1192,7 +1321,7 @@ class WellfoundAdapter(PlatformAdapter):
                         proj = (prof.get("projects") or [])[0]
                         highlights = " ".join(str(h).strip() for h in (proj.get("highlights") or [])[:3] if str(h).strip())
                         certs = " ".join(str(c).strip() for c in (prof.get("certifications") or []) if str(c).strip())
-                        built_text = f"Creator of {proj.get('name') or 'my own projects'} — {highlights} Certifications: {certs}".strip()[:980]
+                        built_text = f"Creator of {proj.get('name') or 'my own project'} — {highlights} Certifications: {certs}".strip()[:980]
                         built_box = page.locator('#form-input--whatIveBuilt, textarea[name="whatIveBuilt"]').first
                         built_box.wait_for(state="visible", timeout=5000)
                         built_box.click()
@@ -1233,6 +1362,7 @@ class WellfoundAdapter(PlatformAdapter):
                         self._check_control(page, f"form-input--{field}--{value}")
                         wrote = True
                 sal_inp = page.locator("#form-input--expectedSalary").first
+                # Only the salary you saved; with none, the field is left for you.
                 pay = (answers or {}).get("compensation") or {}
                 salary = str(pay.get("wellfound_expected_salary_inr") or pay.get("expected_ctc_inr") or "").strip()
                 if salary.isdigit() and int(salary) > 0 and sal_inp.count() > 0 and not (sal_inp.input_value() or "").strip():

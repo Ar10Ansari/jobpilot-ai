@@ -8,7 +8,7 @@ from pathlib import Path
 import logging
 import re
 import time
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from jobpilot.forms import FormAnswerer
 from jobpilot.tailor import TailoredContent
@@ -31,6 +31,64 @@ class ApplyResult:
     notes: str = ""
     missing_question: str = ""
     handoff: bool | None = None  # False: the engine must not hand this to the AI agent
+    company_url: str = ""  # the employer's own page, once known; the engine saves it in its own column
+    keep_tab_open: bool = False  # the form is filled and waits in the browser for the user to finish it
+    tab_lost: bool = False  # the browser tab was gone: nothing was tried, so no attempt is counted
+
+
+class DiscoveryBudget:
+    """How much one platform may look at in a run.
+
+    Only postings that pass the free checks (title, seniority, years) use up the target;
+    a separate, higher ceiling limits how many pages are opened. The engine puts one in
+    config["_discovery_budget"]; `of` builds a plain one for callers that did not.
+    """
+
+    def __init__(self, target: int, max_opened: int | None = None, passes: Callable[..., bool] | None = None, first_role: int = 0) -> None:
+        self.target = max(1, int(target))
+        self.max_opened = max(self.target, int(max_opened or self.target * 3))
+        self._passes = passes
+        self.first_role = max(0, int(first_role))
+        self.next_role = self.first_role  # where the next run should start (index into roles)
+        self.opened = 0
+        self.good = 0
+
+    @classmethod
+    def of(cls, config: dict[str, Any]) -> DiscoveryBudget:
+        given = config.get("_discovery_budget")
+        if isinstance(given, cls):
+            return given
+        search = config.get("search") or {}
+        return cls(search.get("target_candidates_per_platform", 25), search.get("max_opened_per_platform"))
+
+    @property
+    def done(self) -> bool:
+        return self.good >= self.target or self.opened >= self.max_opened
+
+    def title_ok(self, title: str) -> bool:
+        """Free check on a search card, before its page is opened."""
+        return self._passes is None or bool(self._passes(title=title, description=None))
+
+    def count(self, title: str, description: str = "", location: str = "", company: str = "") -> bool:
+        """Record one opened posting; True when it passes the free checks."""
+        self.opened += 1
+        ok = self._passes is None or bool(
+            self._passes(title=title, description=description, location=location, company=company)
+        )
+        self.good += ok
+        return ok
+
+    def searches(self, roles: list[str], locations: list[str], max_pages: int) -> Iterator[tuple[int, str, str]]:
+        """(page, role, location): page 1 of every role in turn, then page 2, starting at first_role."""
+        count = len(roles)
+        for page in range(1, max(1, max_pages) + 1):
+            for step in range(count):
+                index = (self.first_role + step) % count
+                for location in locations:
+                    if self.done:
+                        return
+                    self.next_role = (index + 1) % count
+                    yield page, roles[index], location
 
 
 class PlatformAdapter(ABC):
@@ -70,7 +128,11 @@ class PlatformAdapter(ABC):
         resume_path: Path,
         live: bool = False,
     ) -> ApplyResult:
-        """Apply to a job (or dry-run stopping right before final submission)."""
+        """Apply to a job (or dry-run stopping right before final submission).
+
+        A live run asks job["_before_submit"] once, right before the click that can send. Before that it
+        sets job["_cv_sent"] = {"kind": "uploaded" | "stored" | "site_profile" | "none", "name": ...}.
+        """
 
     @abstractmethod
     def fill_profile(self, page: Any, profile_copy: dict[str, Any]) -> tuple[bool, str]:

@@ -23,10 +23,10 @@ def _setup_workspace(tmp_path: Path) -> dict:
     (data_dir / "profile.json").write_text(
         json.dumps(
             {
-                "name": "Asha Rani Verma",
-                "location": "Jaipur, India",
+                "name": "Asha Devi Rao",
+                "location": "Mysuru, India",
                 "skills": ["Python", "SQL", "GenAI"],
-                "education": [{"degree": "B.S. Computer Science", "institution": "University", "year": "2023"}],
+                "education": [{"degree": "B.S. Physics", "institution": "University", "year": "2022"}],
                 "experience": [],
                 "_resume_sha256": compute_file_sha256(resume_file),
             }
@@ -81,9 +81,9 @@ def test_engine_dry_run_end_to_end_and_daily_cap(tmp_path: Path) -> None:
         # Match 3 -> queued
         MatchEvaluation(score=80, years_required=0.5, reason="Good fit", matched_skills=["SQL"], missing_skills=[]),
         # Tailor 1
-        TailoredContent(cover_note="Note 1", email_subject="Subj 1", email_body="Body 1"),
+        TailoredContent(cover_note="First note", email_subject="First subject", email_body="First body"),
         # Tailor 3
-        TailoredContent(cover_note="Note 3", email_subject="Subj 3", email_body="Body 3"),
+        TailoredContent(cover_note="Second note", email_subject="Second subject", email_body="Second body"),
     ]
 
     fake_postings = [
@@ -131,7 +131,7 @@ def test_engine_dry_run_end_to_end_and_daily_cap(tmp_path: Path) -> None:
     assert tracker.get_status_counts()["skipped"] == 1
 
 
-def test_engine_halts_immediately_on_captcha(tmp_path: Path) -> None:
+def test_a_captcha_stops_that_site_at_once_and_the_others_go_on(tmp_path: Path) -> None:
     config = _setup_workspace(tmp_path)
     config["platforms"]["naukri"]["enabled"] = True
 
@@ -154,6 +154,8 @@ def test_engine_halts_immediately_on_captcha(tmp_path: Path) -> None:
     ):
         summary = run_pipeline(config, live=False, respect_active_hours=False, gemini=MagicMock())
 
-    assert summary["halted_by_safety"] is True
+    assert summary["halted_by_safety"] is False  # the run went on: only LinkedIn was stopped
+    assert list(summary["blocked_sites"]) == ["linkedin"]
     assert "verify you are human" in summary["safety_error"]
-    nk_adapter.discover.assert_not_called()
+    li_adapter.apply.assert_not_called()
+    nk_adapter.discover.assert_called_once()
