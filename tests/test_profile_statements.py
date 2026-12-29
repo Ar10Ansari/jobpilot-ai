@@ -198,6 +198,7 @@ def test_naukri_it_skills_does_nothing_without_a_skill_map(browser) -> None:
 @pytest.mark.parametrize("unattended", [True, False])
 def test_unattended_sync_leaves_wellfound_wishes_alone(tmp_path, unattended: bool) -> None:
     cfg = _make_config(tmp_path)
+    cfg["platforms"]["wellfound"] = {"enabled": True}
     report = ProfileAuditReport(
         recommended_copy=ProfileCopy(
             linkedin_headline="h", linkedin_about="a", naukri_headline="h", naukri_summary="s",

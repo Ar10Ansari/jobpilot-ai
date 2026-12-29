@@ -390,6 +390,12 @@ def print_profile_sections(current_indeed: dict[str, Any], current_internshala: 
             print(f"  {line}")
 
 
+def _switched_off(config: dict[str, Any], site: str) -> bool:
+    """A site with enabled: false in config.yaml is never read or filled, even when named with --platform."""
+    cfg = (config.get("platforms") or {}).get(site)
+    return isinstance(cfg, dict) and not cfg.get("enabled", True)
+
+
 def optimize_and_fill_profiles(
     config: dict[str, Any],
     generate_only: bool = False,
@@ -425,10 +431,16 @@ def optimize_and_fill_profiles(
     target_platforms = platforms or [
         name for name, cfg in plat_cfg.items() if isinstance(cfg, dict) and cfg.get("enabled", True)
     ]
+    skipped = [name for name in target_platforms if _switched_off(config, name)]
+    target_platforms = [name for name in target_platforms if name not in skipped]
+    # Without --platform these three are read even when config.yaml does not list them.
+    read_platforms = set(target_platforms)
+    if not platforms:
+        read_platforms.update(n for n in ("linkedin", "naukri", "wellfound") if not _switched_off(config, n))
 
     if not generate_only:
         with ChromeCDPSession(cdp_url=cdp_url) as session:
-            if "linkedin" in target_platforms or platforms is None:
+            if "linkedin" in read_platforms:
                 try:
                     li_page = session.get_or_open_tab(PLATFORM_DOMAINS["linkedin"], STARTUP_TABS["linkedin"])
                     current_linkedin = li_adapter.read_profile(li_page)
@@ -438,7 +450,7 @@ def optimize_and_fill_profiles(
                     logger.warning("Could not read current LinkedIn profile: %s", exc)
                     current_linkedin = {"error": str(exc)}
 
-            if "naukri" in target_platforms or platforms is None:
+            if "naukri" in read_platforms:
                 try:
                     nk_page = session.get_or_open_tab(PLATFORM_DOMAINS["naukri"], STARTUP_TABS["naukri"])
                     current_naukri = nk_adapter.read_profile(nk_page)
@@ -448,7 +460,7 @@ def optimize_and_fill_profiles(
                     logger.warning("Could not read current Naukri profile: %s", exc)
                     current_naukri = {"error": str(exc)}
 
-            if "wellfound" in target_platforms or platforms is None:
+            if "wellfound" in read_platforms:
                 try:
                     wf_page = session.get_or_open_tab(PLATFORM_DOMAINS["wellfound"], STARTUP_TABS["wellfound"])
                     current_wellfound = wf_adapter.read_profile(wf_page)
@@ -512,6 +524,9 @@ def optimize_and_fill_profiles(
     if generate_only or audit_only:
         results["read_only"] = True
         return results
+
+    for name in skipped:
+        results["platforms"][name] = {"updated": False, "message": "Skipped (enabled: false in config.yaml)"}
 
     copy_dict = report.recommended_copy.model_dump()
 
@@ -641,6 +656,8 @@ def maybe_run_weekly_naukri_refresh(
 
     When dry_run=True (and not force), never uploads or edits Naukri; logs 'would refresh Naukri'.
     """
+    if _switched_off(config, "naukri"):
+        return {"ran": False, "reason": "Naukri is switched off in config.yaml"}
     if dry_run and not force:
         logger.info("Dry-run: would refresh Naukri")
         return {"ran": False, "dry_run": True, "message": "would refresh Naukri"}
@@ -714,12 +731,14 @@ def maybe_run_periodic_profile_sync(
     enabled_plats = [
         p
         for p in ("linkedin", "naukri", "wellfound", "indeed")
-        if ((config.get("platforms") or {}).get(p) or {}).get("enabled", True)
+        if not _switched_off(config, p)
     ]
+    if not enabled_plats:
+        return {"ran": False, "reason": "Every profile site is switched off in config.yaml"}
     res = optimize_and_fill_profiles(
         config=config,
         auto_confirm=True,
-        platforms=enabled_plats or ["linkedin", "naukri"],
+        platforms=enabled_plats,
         unattended=True,
     )
     state_path.parent.mkdir(parents=True, exist_ok=True)
